@@ -15,9 +15,10 @@ interface AuthContextType {
     password: string;
     role: "user" | "agent";
     referredBy?: string;
-  }) => Promise<{ ok: boolean; error?: string; verificationToken?: string; verificationCode?: string }>;
+  }) => Promise<{ ok: boolean; error?: string; verificationToken?: string; smsSent?: boolean; message?: string }>;
   verifyPhone: (verificationToken: string, code: string) => Promise<{ ok: boolean; error?: string }>;
   resendPhoneVerification: (verificationToken: string) => Promise<{ ok: boolean; message?: string; verificationCode?: string; error?: string }>;
+  sendEmailPhoneVerification: (verificationToken: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
   verifyEmail: (token: string) => Promise<{ ok: boolean; error?: string }>;
   requestPasswordReset: (email: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
   resetPassword: (token: string, password: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
@@ -174,7 +175,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             return {
               ok: true,
               verificationToken: data.verificationToken,
-              verificationCode: data.verificationCode,
+              smsSent: data.smsSent,
+              message: data.message,
             };
           }
 
@@ -219,6 +221,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           return { ok: true, message: data.message, verificationCode: data.verificationCode };
         } catch (error) {
           return { ok: false, error: error instanceof Error ? error.message : "Unable to resend the verification code." };
+        }
+      },
+      sendEmailPhoneVerification: async (verificationToken) => {
+        try {
+          const data = await apiFetch<{ message?: string }>("/api/auth/send-email-phone-verification", {
+            method: "POST",
+            headers: authHeaders(),
+            body: JSON.stringify({ verificationToken }),
+          });
+          return { ok: true, message: data.message };
+        } catch (error) {
+          return { ok: false, error: error instanceof Error ? error.message : "Unable to send an email verification code." };
         }
       },
       verifyEmail: async (token) => {

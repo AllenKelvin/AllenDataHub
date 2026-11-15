@@ -78,7 +78,7 @@ export function EmailVerificationPage() {
 }
 
 export default function RegisterPage() {
-  const { register, verifyPhone, resendPhoneVerification } = useAuth();
+  const { register, verifyPhone, resendPhoneVerification, sendEmailPhoneVerification } = useAuth();
   const [, setLocation] = useLocation();
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
@@ -93,8 +93,12 @@ export default function RegisterPage() {
   const [verificationToken, setVerificationToken] = useState(() =>
     typeof window === "undefined" ? "" : localStorage.getItem("allendatahub-phone-verification") || ""
   );
+  const [emailVerificationSelected, setEmailVerificationSelected] = useState(() =>
+    typeof window !== "undefined" && localStorage.getItem("allendatahub-phone-verification-method") === "email"
+  );
   const [loading, setLoading] = useState(false);
   const [resendCountdown, setResendCountdown] = useState(0);
+  const [emailResendCountdown, setEmailResendCountdown] = useState(0);
 
   useEffect(() => {
     if (resendCountdown <= 0) return;
@@ -103,6 +107,14 @@ export default function RegisterPage() {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [resendCountdown]);
+
+  useEffect(() => {
+    if (emailResendCountdown <= 0) return;
+    const timer = window.setInterval(() => {
+      setEmailResendCountdown((current) => Math.max(0, current - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [emailResendCountdown]);
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -129,9 +141,11 @@ export default function RegisterPage() {
       return;
     }
     localStorage.setItem("allendatahub-phone-verification", result.verificationToken);
+    localStorage.removeItem("allendatahub-phone-verification-method");
+    setEmailVerificationSelected(false);
     setVerificationToken(result.verificationToken);
-    setResendCountdown(90);
-    setNotice("A 6-digit verification code has been sent to your phone.");
+    if (result.smsSent) setResendCountdown(90);
+    setNotice(result.message || "A 6-digit verification code has been sent to your phone.");
   };
 
   const onVerifyPhone = async (e: React.FormEvent) => {
@@ -146,6 +160,7 @@ export default function RegisterPage() {
       return;
     }
     localStorage.removeItem("allendatahub-phone-verification");
+    localStorage.removeItem("allendatahub-phone-verification-method");
     setLocation("/dashboard");
   };
 
@@ -164,15 +179,32 @@ export default function RegisterPage() {
     setNotice(result.message || "A new verification code has been sent.");
   };
 
+  const onSendEmailCode = async () => {
+    if (!verificationToken) return;
+    setError("");
+    setNotice("");
+    setLoading(true);
+    const result = await sendEmailPhoneVerification(verificationToken);
+    setLoading(false);
+    if (!result.ok) {
+      setError(result.error || "Unable to send an email verification code.");
+      return;
+    }
+    localStorage.setItem("allendatahub-phone-verification-method", "email");
+    setEmailVerificationSelected(true);
+    setEmailResendCountdown(90);
+    setNotice(result.message || "A verification code has been sent to your email.");
+  };
+
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-12 dark:bg-slate-950">
       <Card className="w-full max-w-md rounded-2xl border border-slate-200 bg-white shadow-lg dark:border-slate-800 dark:bg-slate-900">
         <CardContent className="p-8">
           {verificationToken ? (
             <>
-              <h1 className="text-2xl font-bold text-blue-600 dark:text-blue-400">Verify Your Phone</h1>
+              <h1 className="text-2xl font-bold text-blue-600 dark:text-blue-400">Verify Your Account</h1>
               <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                Enter the 6-digit code sent to your phone to finish creating your account.
+                Enter the 6-digit code sent to your {emailVerificationSelected ? "email" : "phone"} to finish creating your account.
               </p>
               <form onSubmit={onVerifyPhone} className="mt-6 space-y-4">
                 <div className="space-y-2">
@@ -195,16 +227,28 @@ export default function RegisterPage() {
                   disabled={loading || verificationCode.length !== 6}
                   className="h-11 w-full rounded-xl bg-gradient-to-r from-blue-600 to-violet-600 text-white"
                 >
-                  {loading ? "Verifying..." : "Verify Phone"}
+                  {loading ? "Verifying..." : "Verify Code"}
                 </Button>
               </form>
+              {!emailVerificationSelected && (
+                <button
+                  type="button"
+                  onClick={() => void onResendCode()}
+                  disabled={loading || resendCountdown > 0}
+                  className="mt-4 w-full text-sm font-semibold text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400"
+                >
+                  {resendCountdown > 0 ? `Resend SMS code in ${Math.ceil(resendCountdown / 60)}:${String(resendCountdown % 60).padStart(2, "0")}` : "Resend SMS verification code"}
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => void onResendCode()}
-                disabled={loading || resendCountdown > 0}
-                className="mt-4 w-full text-sm font-semibold text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400"
+                onClick={() => void onSendEmailCode()}
+                disabled={loading || emailResendCountdown > 0}
+                className="mt-3 w-full text-sm font-semibold text-violet-600 hover:underline disabled:opacity-50 dark:text-violet-400"
               >
-                {resendCountdown > 0 ? `Resend verification code in ${Math.ceil(resendCountdown / 60)}:${String(resendCountdown % 60).padStart(2, "0")}` : "Resend verification code"}
+                {emailResendCountdown > 0
+                  ? `Send email code again in ${Math.ceil(emailResendCountdown / 60)}:${String(emailResendCountdown % 60).padStart(2, "0")}`
+                  : emailVerificationSelected ? "Resend email verification code" : "Use email verification instead"}
               </button>
             </>
           ) : (

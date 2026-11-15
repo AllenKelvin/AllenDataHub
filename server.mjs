@@ -151,6 +151,10 @@ function normalizeArkeselPhone(value) {
 }
 
 async function sendArkeselSms({ to, message }) {
+  if (!/^Your AllenDataHub verification code is \d{6}\. It expires in 15 minutes\.$/.test(String(message || ''))) {
+    console.info(JSON.stringify({ tag: 'ARKESEL_NON_VERIFICATION_SMS_BLOCKED' }));
+    return { ok: false, error: 'Only verification codes may be sent by SMS.' };
+  }
   if (!ARKESEL_API_KEY) return { ok: false, error: 'ARKESEL_API_KEY is not configured.' };
   if (!ARKESEL_SENDER_ID) return { ok: false, error: 'ARKESEL_SENDER_ID is not configured.' };
   const phoneNumber = normalizeArkeselPhone(to);
@@ -1592,6 +1596,7 @@ function sanitizeUser(user) {
     phoneVerificationExpiresAt: _phoneVerificationExpiresAt,
     phoneVerificationAttempts: _phoneVerificationAttempts,
     phoneVerificationLastSentAt: _phoneVerificationLastSentAt,
+    phoneVerificationEmailLastSentAt: _phoneVerificationEmailLastSentAt,
     ...safe
   } = user;
   return safe;
@@ -1745,25 +1750,6 @@ app.post('/api/auth/register', async (req, res) => {
     hasApiKey: Boolean(ARKESEL_API_KEY),
     hasSenderId: Boolean(ARKESEL_SENDER_ID),
   }));
-  const dispatchResult = await dispatchPhoneVerificationCode({
-    phone,
-    verificationCode,
-    verificationToken,
-    userId: null,
-    mode: 'signup',
-  });
-  if (!dispatchResult.ok) {
-    console.error(JSON.stringify({
-      tag: 'REGISTRATION_PHONE_VERIFICATION_FAILED',
-      email: email.toLowerCase(),
-      phone: normalizeArkeselPhone(phone) || null,
-      status: dispatchResult.status || 503,
-      error: dispatchResult.error,
-      detail: dispatchResult.detail || null,
-    }));
-    return res.status(dispatchResult.status || 503).json({ ok: false, error: dispatchResult.error });
-  }
-
   const newUser = {
     id: makeId('usr'),
     fullName,
@@ -1795,6 +1781,28 @@ app.post('/api/auth/register', async (req, res) => {
 
   await db.collection('users').insertOne(newUser);
 
+  const dispatchResult = await dispatchPhoneVerificationCode({
+    phone,
+    verificationCode,
+    verificationToken,
+    userId: newUser.id,
+    mode: 'signup',
+  });
+  if (!dispatchResult.ok) {
+    console.error(JSON.stringify({
+      tag: 'REGISTRATION_PHONE_VERIFICATION_FAILED',
+      email: email.toLowerCase(),
+      phone: normalizeArkeselPhone(phone) || null,
+      status: dispatchResult.status || 503,
+      error: dispatchResult.error,
+      detail: dispatchResult.detail || null,
+    }));
+    await db.collection('users').updateOne(
+      { id: newUser.id },
+      { $unset: { phoneVerificationLastSentAt: '' } },
+    );
+  }
+
   if (referrer) {
     await db.collection('users').updateOne({ id: referrer.id }, { $inc: { totalReferrals: 1 } });
     await createNotification(referrer.id, 'New referral', `${fullName} signed up using your referral code.`, 'referral');
@@ -1803,7 +1811,10 @@ app.post('/api/auth/register', async (req, res) => {
   return res.status(201).json({
     ok: true,
     verificationToken,
-    message: 'A verification code has been sent to your phone.',
+    smsSent: dispatchResult.ok,
+    message: dispatchResult.ok
+      ? 'A verification code has been sent to your phone.'
+      : 'SMS could not be sent. You can choose email verification instead.',
   });
 });
 
@@ -1854,6 +1865,7 @@ app.post('/api/auth/verify-phone', async (req, res) => {
         phoneVerificationExpiresAt: '',
         phoneVerificationAttempts: '',
         phoneVerificationLastSentAt: '',
+        phoneVerificationEmailLastSentAt: '',
       },
     },
     { returnDocument: 'after' },
@@ -1889,7 +1901,10 @@ app.post('/api/auth/resend-phone-verification', async (req, res) => {
       id: user.id,
       phoneVerificationTokenHash: tokenHash,
       phoneVerificationPending: true,
-      phoneVerificationLastSentAt: { $lte: new Date(Date.now() - PHONE_VERIFICATION_RESEND_COOLDOWN_MS) },
+      $or: [
+        { phoneVerificationLastSentAt: { $exists: false } },
+        { phoneVerificationLastSentAt: { $lte: new Date(Date.now() - PHONE_VERIFICATION_RESEND_COOLDOWN_MS) } },
+      ],
     },
     { $set: { phoneVerificationLastSentAt: sentAt } },
   );
@@ -1926,6 +1941,71 @@ app.post('/api/auth/resend-phone-verification', async (req, res) => {
       : 'A new verification code has been sent.',
     verificationCode: dispatchResult.isDemo ? verificationCode : undefined,
   });
+});
+
+app.post('/api/auth/send-email-phone-verification', async (req, res) => {
+  if (!db) return res.status(503).json({ ok: false, error: 'MongoDB not connected' });
+  const token = String(req.body?.verificationToken || '').trim();
+  if (!token) return res.status(400).json({ ok: false, error: 'Verification token is required.' });
+
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  const user = await db.collection('users').findOne({
+    phoneVerificationTokenHash: tokenHash,
+    phoneVerificationPending: true,
+  });
+  if (!user) return res.status(404).json({ ok: false, error: 'Verification session was not found. Please register again.' });
+
+  const lastSentAt = new Date(user.phoneVerificationEmailLastSentAt || 0).getTime();
+  const waitMs = lastSentAt + PHONE_VERIFICATION_RESEND_COOLDOWN_MS - Date.now();
+  if (waitMs > 0) {
+    return res.status(429).json({ ok: false, error: `Please wait ${Math.ceil(waitMs / 1000)} seconds before requesting another email code.` });
+  }
+
+  const sentAt = new Date();
+  const cooldownClaim = await db.collection('users').updateOne(
+    {
+      id: user.id,
+      phoneVerificationTokenHash: tokenHash,
+      phoneVerificationPending: true,
+      $or: [
+        { phoneVerificationEmailLastSentAt: { $exists: false } },
+        { phoneVerificationEmailLastSentAt: { $lte: new Date(Date.now() - PHONE_VERIFICATION_RESEND_COOLDOWN_MS) } },
+      ],
+    },
+    { $set: { phoneVerificationEmailLastSentAt: sentAt } },
+  );
+  if (cooldownClaim.modifiedCount !== 1) {
+    return res.status(429).json({ ok: false, error: 'An email code was just requested. Please wait before trying again.' });
+  }
+
+  const verificationCode = generatePhoneVerificationCode();
+  const emailResult = await sendBrevoEmail({
+    toEmail: user.email,
+    toName: user.fullName,
+    subject: 'Your AllenDataHub verification code',
+    textContent: `Your AllenDataHub verification code is ${verificationCode}. It expires in 15 minutes.`,
+    htmlContent: `<p>Your AllenDataHub verification code is <strong>${verificationCode}</strong>.</p><p>It expires in 15 minutes.</p>`,
+  });
+  if (!emailResult.ok) {
+    console.error(JSON.stringify({
+      tag: 'REGISTRATION_EMAIL_VERIFICATION_FAILED',
+      userId: user.id,
+      error: emailResult.error,
+    }));
+    return res.status(emailResult.status || 502).json({ ok: false, error: 'Unable to send an email verification code. Please try again later.' });
+  }
+
+  await db.collection('users').updateOne(
+    { id: user.id, phoneVerificationTokenHash: tokenHash, phoneVerificationPending: true },
+    {
+      $set: {
+        phoneVerificationCodeHash: hashPhoneVerificationValue(token, verificationCode),
+        phoneVerificationExpiresAt: new Date(Date.now() + PHONE_VERIFICATION_TTL_MS),
+        phoneVerificationAttempts: 0,
+      },
+    },
+  );
+  return res.json({ ok: true, message: 'A verification code has been sent to your email.' });
 });
 
 app.post('/api/auth/verify-email', async (req, res) => {
