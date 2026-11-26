@@ -232,7 +232,7 @@ export function PublicMiniStore({ slug }: { slug: string }) {
   const [processing, setProcessing] = useState("");
     const [guestOrder, setGuestOrder] = useState<{ paid: boolean; status: string; reference: string } | null>(null);
   const paymentReference = new URLSearchParams(window.location.search).get("reference") || new URLSearchParams(window.location.search).get("trxref");
-  useEffect(() => { fetch(`${getApiBase()}/api/public/store/${encodeURIComponent(slug)}`).then(async (response) => { const data = await response.json(); if (!response.ok) throw new Error(data.error); setStore(data.store); setPackages(data.packages || []); }).catch((reason) => setError(reason.message || "Store not found.")); }, [slug]);
+  useEffect(() => { fetch(`${getApiBase()}/api/public/store/${encodeURIComponent(slug)}`).then(async (response) => { const data = await response.json(); if (!response.ok) throw new Error(data.error); const availablePackages = (data.packages || []) as Array<DataPackage & { customPrice: number }>; setStore(data.store); setPackages(availablePackages); if (availablePackages[0]) setSelectedNetwork(availablePackages[0].network); }).catch((reason) => setError(reason.message || "Store not found.")); }, [slug]);
   useEffect(() => {
     const storeName = store?.storeName || "Mini Store";
     const description = `${storeName} offers a simple shopping experience with fast delivery and reliable service.`;

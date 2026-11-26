@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, DollarSign, KeyRound, Loader2, Shield, Users, Wallet } from "lucide-react";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, getApiBase } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { formatGHS, shortenId } from "@/lib/formatters";
 import { Button } from "@/components/ui/button";
@@ -61,6 +61,7 @@ export default function AdminPage() {
   const [walletSearch, setWalletSearch] = useState("");
   const [orderSearch, setOrderSearch] = useState("");
   const [disabledNetworks, setDisabledNetworks] = useState<string[]>([]);
+  const [savingNetwork, setSavingNetwork] = useState<string | null>(null);
   const [priceForm, setPriceForm] = useState({ userPrice: "4", agentPrice: "3.5", network: "MTN", label: "1GB" });
   const [apiSettings, setApiSettings] = useState({ enabled: true, note: "API access active" });
   const [summary, setSummary] = useState({ users: 0, orders: 0, refunds: 0, notifications: 0, apiKeys: 0, products: 0, networkSettings: 0, disabledNetworks: [] as string[] });
@@ -129,23 +130,27 @@ export default function AdminPage() {
   }
 
   const toggleNetworkLock = async (network: string) => {
-    if (!user?.id) return;
+    if (!user?.id || savingNetwork) return;
+    setSavingNetwork(network);
+    const isCurrentlyDisabled = disabledNetworks.includes(network);
     const next = disabledNetworks.includes(network)
       ? disabledNetworks.filter((item) => item !== network)
       : [...disabledNetworks, network];
-    setDisabledNetworks(next);
-    const apiBase = (typeof import.meta !== "undefined" && import.meta.env?.VITE_API_URL) || "http://127.0.0.1:4000";
     try {
-      const response = await fetch(`${apiBase}/api/admin/network-settings/${encodeURIComponent(network)}`, {
+      const response = await fetch(`${getApiBase()}/api/admin/network-settings/${encodeURIComponent(network)}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json", "x-user-id": user.id },
-        body: JSON.stringify({ enabled: !next.includes(network) }),
+        body: JSON.stringify({ enabled: isCurrentlyDisabled }),
       });
+      const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
-        setDisabledNetworks(disabledNetworks);
+        throw new Error(payload?.error || "Unable to update network lock.");
       }
-    } catch {
-      setDisabledNetworks(disabledNetworks);
+      setDisabledNetworks(next);
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Unable to update network lock.");
+    } finally {
+      setSavingNetwork(null);
     }
   };
 
@@ -642,9 +647,10 @@ export default function AdminPage() {
                   <span className="font-medium">{network}</span>
                   <Button
                     variant={disabledNetworks.includes(network) ? "destructive" : "outline"}
+                    disabled={savingNetwork !== null}
                     onClick={() => toggleNetworkLock(network)}
                   >
-                    {disabledNetworks.includes(network) ? "Disabled" : "Enabled"}
+                    {savingNetwork === network ? "Saving..." : disabledNetworks.includes(network) ? "Disabled" : "Enabled"}
                   </Button>
                 </div>
               ))}

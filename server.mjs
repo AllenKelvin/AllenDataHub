@@ -797,7 +797,9 @@ async function ensureSeedData() {
       const filter = item.id ? { id: item.id } : { name: item.name, size: item.size, network: item.network };
       await collection.updateOne(
         filter,
-        { $set: { ...item, createdAt: item.createdAt || new Date().toISOString() } },
+        collectionName === 'network_settings'
+          ? { $setOnInsert: { ...item, createdAt: item.createdAt || new Date().toISOString() } }
+          : { $set: { ...item, createdAt: item.createdAt || new Date().toISOString() } },
         { upsert: true }
       );
     }
@@ -2357,9 +2359,12 @@ app.post('/api/agent/store/withdrawals', requireAgent, async (req, res) => {
 app.get('/api/public/store/:slug', async (req, res) => {
   const store = await db?.collection('agent_stores').findOne({ slug: String(req.params.slug).toLowerCase(), isActive: { $ne: false } });
   if (!store) return res.status(404).json({ ok: false, error: 'Store not found.' });
+  const disabledSettings = await db.collection('network_settings').find({ enabled: false }).toArray();
+  const disabledNetworks = new Set(disabledSettings.map((setting) => setting.network));
   const products = await db.collection('products').find({ enabled: { $ne: false } }).toArray();
-  const pricing = await getStorePricing(String(store._id || store.agentId), products);
-  res.json({ ok: true, store: { id: String(store._id || store.agentId), storeName: store.storeName, whatsappNumber: store.whatsappNumber, contactPhone: store.contactPhone, slug: store.slug }, packages: pricing.filter((product) => Number.isFinite(product.customPrice) && product.customPrice > 0) });
+  const availableProducts = products.filter((product) => !disabledNetworks.has(product.network));
+  const availablePricing = await getStorePricing(String(store._id || store.agentId), availableProducts);
+  res.json({ ok: true, store: { id: String(store._id || store.agentId), storeName: store.storeName, whatsappNumber: store.whatsappNumber, contactPhone: store.contactPhone, slug: store.slug }, packages: availablePricing.filter((product) => Number.isFinite(product.customPrice) && product.customPrice > 0) });
 });
 
 app.get('/api/public/order-status', async (req, res) => {
@@ -2388,6 +2393,9 @@ app.post('/api/public/checkout', async (req, res) => {
   const store = await db?.collection('agent_stores').findOne({ $or: storeIds, isActive: { $ne: false } });
   const product = await db?.collection('products').findOne({ id: packageId, enabled: { $ne: false } });
   if (!store || !product || !recipientPhone) return res.status(400).json({ ok: false, error: 'Valid store, package, and recipient phone are required.' });
+  if (!(await isNetworkEnabled(product.network))) {
+    return res.status(403).json({ ok: false, error: `${product.network} is currently disabled.` });
+  }
   const agent = await getUserById(String(store.agentId));
   if (!agent) return res.status(404).json({ ok: false, error: 'The store owner account was not found.' });
   const storeKey = String(store._id || store.agentId);
