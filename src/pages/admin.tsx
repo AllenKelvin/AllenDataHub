@@ -60,6 +60,8 @@ export default function AdminPage() {
   const [allOrders, setAllOrders] = useState<Array<{ id: string; userId?: string; username?: string; recipient: string; network: string; size: string; amount: number; status: string; date?: string; createdAt?: string; source?: string; balBefore?: number; balAfter?: number }>>([]);
   const [walletSearch, setWalletSearch] = useState("");
   const [orderSearch, setOrderSearch] = useState("");
+  const [accountRestrictions, setAccountRestrictions] = useState<Record<string, { accountDisabled: boolean; hubnetOrdersDisabled: boolean }>>({});
+  const [savingAccountRestriction, setSavingAccountRestriction] = useState<{ userId: string; setting: "accountDisabled" | "hubnetOrdersDisabled" } | null>(null);
   const [disabledNetworks, setDisabledNetworks] = useState<string[]>([]);
   const [savingNetwork, setSavingNetwork] = useState<string | null>(null);
   const [priceForm, setPriceForm] = useState({ userPrice: "4", agentPrice: "3.5", network: "MTN", label: "1GB" });
@@ -287,6 +289,36 @@ export default function AdminPage() {
     }
   };
 
+  const toggleAccountRestriction = async (accountId: string, setting: "accountDisabled" | "hubnetOrdersDisabled") => {
+    if (!user?.id || savingAccountRestriction) return;
+    const account = users.find((entry) => entry.id === accountId);
+    if (!account) return;
+    const currentValue = accountRestrictions[accountId]?.[setting] ?? account[setting] === true;
+    const nextValue = !currentValue;
+    setSavingAccountRestriction({ userId: accountId, setting });
+    try {
+      const response = await fetch(`${getApiBase()}/api/admin/accounts/${encodeURIComponent(accountId)}/restrictions`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "x-user-id": user.id },
+        body: JSON.stringify({ [setting]: nextValue }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload?.error || "Unable to update account restrictions.");
+      const updated = payload.user as typeof account;
+      setAccountRestrictions((current) => ({
+        ...current,
+        [accountId]: {
+          accountDisabled: updated.accountDisabled === true,
+          hubnetOrdersDisabled: updated.hubnetOrdersDisabled === true,
+        },
+      }));
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Unable to update account restrictions.");
+    } finally {
+      setSavingAccountRestriction(null);
+    }
+  };
+
   // Filter non-admin users for display
   const nonAdminUsers = useMemo(() => users.filter((u) => u.role !== "admin"), [users]);
   const filteredWalletUsers = useMemo(() => {
@@ -505,6 +537,14 @@ export default function AdminPage() {
                         </div>
                         <Badge variant={entry.role === "agent" ? "default" : "secondary"}>{entry.role}</Badge>
                       </div>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <Badge variant={(accountRestrictions[entry.id]?.accountDisabled ?? entry.accountDisabled) ? "destructive" : "outline"}>
+                          {(accountRestrictions[entry.id]?.accountDisabled ?? entry.accountDisabled) ? "Account disabled" : "Account active"}
+                        </Badge>
+                        <Badge variant={(accountRestrictions[entry.id]?.hubnetOrdersDisabled ?? entry.hubnetOrdersDisabled) ? "destructive" : "outline"}>
+                          {(accountRestrictions[entry.id]?.hubnetOrdersDisabled ?? entry.hubnetOrdersDisabled) ? "Hubnet orders blocked" : "Hubnet orders allowed"}
+                        </Badge>
+                      </div>
                       <div className="mt-2 flex items-center justify-between text-sm">
                         <span className="text-slate-500">Wallet</span>
                         <span className="font-semibold">{formatGHS(entry.walletBalance)}</span>
@@ -512,6 +552,28 @@ export default function AdminPage() {
                       <div className="mt-2 flex items-center justify-between text-xs text-slate-500">
                         <span>Referral: {entry.referralCode}</span>
                         <span>Created: {new Date(entry.createdAt ?? Date.now()).toLocaleDateString()}</span>
+                      </div>
+                      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                        <Button
+                          size="sm"
+                          variant={(accountRestrictions[entry.id]?.accountDisabled ?? entry.accountDisabled) ? "outline" : "destructive"}
+                          disabled={savingAccountRestriction !== null}
+                          onClick={() => void toggleAccountRestriction(entry.id, "accountDisabled")}
+                        >
+                          {savingAccountRestriction?.userId === entry.id && savingAccountRestriction.setting === "accountDisabled"
+                            ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Saving...</>
+                            : (accountRestrictions[entry.id]?.accountDisabled ?? entry.accountDisabled) ? "Enable account" : "Disable account"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={(accountRestrictions[entry.id]?.hubnetOrdersDisabled ?? entry.hubnetOrdersDisabled) ? "outline" : "secondary"}
+                          disabled={savingAccountRestriction !== null}
+                          onClick={() => void toggleAccountRestriction(entry.id, "hubnetOrdersDisabled")}
+                        >
+                          {savingAccountRestriction?.userId === entry.id && savingAccountRestriction.setting === "hubnetOrdersDisabled"
+                            ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Saving...</>
+                            : (accountRestrictions[entry.id]?.hubnetOrdersDisabled ?? entry.hubnetOrdersDisabled) ? "Allow Hubnet orders" : "Block Hubnet orders"}
+                        </Button>
                       </div>
                     </div>
                   ))

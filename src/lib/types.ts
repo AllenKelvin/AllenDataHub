@@ -11,6 +11,8 @@ export interface User {
   role: UserRole;
   network: string;
   status: "approved" | "pending" | "rejected";
+  accountDisabled?: boolean;
+  hubnetOrdersDisabled?: boolean;
   emailVerified: boolean;
   emailVerificationToken?: string;
   phoneVerified: boolean;

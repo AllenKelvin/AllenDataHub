@@ -595,6 +595,8 @@ function normalizeLegacyUser(doc = {}) {
     role: ['admin', 'agent', 'dealer', 'user'].includes(doc.role) ? doc.role : (doc.isAdmin ? 'admin' : 'user'),
     network: doc.network || 'MTN',
     status: doc.status === 'pending' || doc.status === 'rejected' ? doc.status : 'approved',
+    accountDisabled: doc.accountDisabled === true,
+    hubnetOrdersDisabled: doc.hubnetOrdersDisabled === true,
     emailVerified: !!doc.emailVerified || !!doc.isVerified || !!doc.verified,
     phoneVerified: !!doc.phoneVerified || !!doc.phone_verified,
     walletBalance: Number(doc.walletBalance ?? doc.balance ?? 0),
@@ -1372,6 +1374,9 @@ async function requireUser(req, res, next) {
 
   const user = await getUserById(String(userId));
   if (!user) return res.status(401).json({ ok: false, error: 'Invalid session.' });
+  if (user.role !== 'admin' && user.accountDisabled === true) {
+    return res.status(403).json({ ok: false, error: 'This account has been disabled.' });
+  }
 
   req.user = user;
   next();
@@ -1401,6 +1406,9 @@ async function requireApiKey(req, res, next) {
   if (!key) return res.status(401).json({ ok: false, error: 'Invalid or revoked API key.' });
   const user = await getUserById(key.userId);
   if (!user) return res.status(401).json({ ok: false, error: 'API account was not found.' });
+  if (user.accountDisabled === true) {
+    return res.status(403).json({ ok: false, error: 'This account has been disabled.' });
+  }
 
   await db.collection('api-keys').updateOne(
     { id: key.id },
@@ -1601,7 +1609,11 @@ function sanitizeUser(user) {
     phoneVerificationEmailLastSentAt: _phoneVerificationEmailLastSentAt,
     ...safe
   } = user;
-  return safe;
+  return {
+    ...safe,
+    accountDisabled: safe.accountDisabled === true,
+    hubnetOrdersDisabled: safe.hubnetOrdersDisabled === true,
+  };
 }
 
 app.get('/api/health', async (_req, res) => {
@@ -1686,6 +1698,9 @@ app.post('/api/auth/login', async (req, res) => {
   if (!user) return res.status(401).json({ ok: false, error: 'Invalid credentials.' });
   const validPassword = comparePassword(password, user.password);
   if (!validPassword) return res.status(401).json({ ok: false, error: 'Invalid credentials.' });
+  if (user.accountDisabled === true) {
+    return res.status(403).json({ ok: false, error: 'This account has been disabled. Please contact support.' });
+  }
   if (user.phoneVerificationPending && !user.phoneVerified) {
     return res.status(403).json({ ok: false, error: 'Please verify your phone number before logging in.' });
   }
@@ -2359,6 +2374,10 @@ app.post('/api/agent/store/withdrawals', requireAgent, async (req, res) => {
 app.get('/api/public/store/:slug', async (req, res) => {
   const store = await db?.collection('agent_stores').findOne({ slug: String(req.params.slug).toLowerCase(), isActive: { $ne: false } });
   if (!store) return res.status(404).json({ ok: false, error: 'Store not found.' });
+  const owner = await getUserById(String(store.agentId));
+  if (!owner || owner.accountDisabled === true || owner.hubnetOrdersDisabled === true) {
+    return res.status(404).json({ ok: false, error: 'Store not found.' });
+  }
   const disabledSettings = await db.collection('network_settings').find({ enabled: false }).toArray();
   const disabledNetworks = new Set(disabledSettings.map((setting) => setting.network));
   const products = await db.collection('products').find({ enabled: { $ne: false } }).toArray();
@@ -2398,6 +2417,9 @@ app.post('/api/public/checkout', async (req, res) => {
   }
   const agent = await getUserById(String(store.agentId));
   if (!agent) return res.status(404).json({ ok: false, error: 'The store owner account was not found.' });
+  if (agent.accountDisabled === true || agent.hubnetOrdersDisabled === true) {
+    return res.status(403).json({ ok: false, error: 'Orders are currently unavailable for this store.' });
+  }
   const storeKey = String(store._id || store.agentId);
   const [priced] = await getStorePricing(storeKey, [product]);
   const chargedPrice = Number(priced.customPrice);
@@ -2566,6 +2588,9 @@ app.get('/api/v1/packages', requireApiKey, async (req, res) => {
 
 app.post('/api/v1/orders', requireApiKey, async (req, res) => {
   const { network, size, recipient, packageName } = req.body || {};
+  if (req.user.hubnetOrdersDisabled === true) {
+    return res.status(403).json({ ok: false, error: 'Hubnet orders are disabled for this account.' });
+  }
   if (!network || !size || !recipient) {
     return res.status(422).json({ ok: false, error: 'network, size, and recipient are required.' });
   }
@@ -2634,6 +2659,10 @@ async function createSingleOrder(req, res) {
   const idempotencyKey = String(req.headers['idempotency-key'] || '').trim();
   const orderAmount = Number(amount || 0);
 
+  if (req.user.hubnetOrdersDisabled === true) {
+    return res.status(403).json({ ok: false, error: 'Hubnet orders are disabled for this account.' });
+  }
+
   if (!recipient || !network || orderAmount <= 0) {
     return res.status(400).json({ ok: false, error: 'Invalid order details.' });
   }
@@ -2653,6 +2682,12 @@ async function createSingleOrder(req, res) {
   }
 
   const user = await getUserById(req.user.id);
+  if (!user || user.accountDisabled === true) {
+    return res.status(403).json({ ok: false, error: 'This account has been disabled.' });
+  }
+  if (user.hubnetOrdersDisabled === true) {
+    return res.status(403).json({ ok: false, error: 'Hubnet orders are disabled for this account.' });
+  }
   const accountPrice = getApiPriceForProduct(user, productExists);
   const chargedAmount = user.apiPricing?.[productExists.id] !== undefined
     ? accountPrice
@@ -2765,8 +2800,15 @@ app.post('/api/cart/checkout', requireUser, async (req, res) => {
     return res.status(400).json({ ok: false, error: 'Cart is empty.' });
   }
 
-  const total = items.reduce((sum, item) => sum + Number(item.price || 0), 0);
   const user = await getUserById(req.user.id);
+  if (!user || user.accountDisabled === true) {
+    return res.status(403).json({ ok: false, error: 'This account has been disabled.' });
+  }
+  if (user.hubnetOrdersDisabled === true) {
+    return res.status(403).json({ ok: false, error: 'Hubnet orders are disabled for this account.' });
+  }
+
+  const total = items.reduce((sum, item) => sum + Number(item.price || 0), 0);
   const balBefore = Number(user.walletBalance || 0);
 
   if (balBefore < total) {
@@ -3379,6 +3421,19 @@ app.post('/api/webhooks/paystack', async (req, res) => {
     if (ObjectId.isValid(storeId)) storeIds.unshift({ _id: new ObjectId(storeId) });
     const store = await db?.collection('agent_stores').findOne({ $or: storeIds });
     if (!order || !store) return res.status(400).json({ ok: false, error: 'Mini-store order or store not found.' });
+    const existingStoreOwner = await getUserById(String(order.userId || store.agentId));
+    if (order.paid === true && (!existingStoreOwner || existingStoreOwner.accountDisabled === true || existingStoreOwner.hubnetOrdersDisabled === true)) {
+      const restrictionMessage = !existingStoreOwner
+        ? 'Store owner account was not found.'
+        : existingStoreOwner.accountDisabled === true
+          ? 'Store owner account is disabled.'
+          : 'Hubnet orders are disabled for this account.';
+      await db.collection('orders').updateOne(
+        { id: order.id, source: 'mini-store', paid: true },
+        { $set: { status: 'Failed', fulfillmentStatus: 'failed', vendorError: restrictionMessage, updatedAt: new Date().toISOString() } },
+      );
+      return res.json({ ok: true, ignored: true, reason: restrictionMessage });
+    }
     if (order.paid === true) {
       try {
         await creditStoreCommission(order);
@@ -3411,6 +3466,19 @@ app.post('/api/webhooks/paystack', async (req, res) => {
     const paidOrder = await db.collection('orders').findOne({ id: order.id, source: 'mini-store', paid: true });
     if (!paidOrder) {
       return res.json({ ok: true, alreadyProcessed: true });
+    }
+    const storeOwner = await getUserById(String(paidOrder.userId || store.agentId));
+    if (!storeOwner || storeOwner.accountDisabled === true || storeOwner.hubnetOrdersDisabled === true) {
+      const restrictionMessage = !storeOwner
+        ? 'Store owner account was not found.'
+        : storeOwner.accountDisabled === true
+          ? 'Store owner account is disabled.'
+          : 'Hubnet orders are disabled for this account.';
+      await db.collection('orders').updateOne(
+        { id: paidOrder.id, source: 'mini-store', paid: true },
+        { $set: { status: 'Failed', fulfillmentStatus: 'failed', vendorError: restrictionMessage, updatedAt: new Date().toISOString() } },
+      );
+      return res.json({ ok: true, ignored: true, reason: restrictionMessage });
     }
     try {
       await creditStoreCommission(paidOrder);
@@ -3794,6 +3862,34 @@ app.put('/api/admin/api-accounts/:userId', requireAdmin, async (req, res) => {
     { $set: { [`apiPricing.${product.id}`]: nextPrice } }
   );
   res.json({ ok: true, userId: account.id, productId: product.id, price: nextPrice });
+});
+
+app.put('/api/admin/accounts/:userId/restrictions', requireAdmin, async (req, res) => {
+  const allowedFields = ['accountDisabled', 'hubnetOrdersDisabled'];
+  const patch = {};
+  for (const field of allowedFields) {
+    if (req.body?.[field] !== undefined) {
+      if (typeof req.body[field] !== 'boolean') {
+        return res.status(400).json({ ok: false, error: `${field} must be a boolean.` });
+      }
+      patch[field] = req.body[field];
+    }
+  }
+  if (Object.keys(patch).length === 0) {
+    return res.status(400).json({ ok: false, error: 'At least one account restriction is required.' });
+  }
+
+  const account = await getUserById(req.params.userId);
+  if (!account || account.role === 'admin') {
+    return res.status(404).json({ ok: false, error: 'Account not found.' });
+  }
+  const result = await db.collection('users').findOneAndUpdate(
+    { id: account.id },
+    { $set: patch },
+    { returnDocument: 'after' },
+  );
+  if (!result.value) return res.status(404).json({ ok: false, error: 'Account not found.' });
+  return res.json({ ok: true, user: sanitizeUser(result.value) });
 });
 
 // ─── Admin ──────────────────────────────────────────────────────────────────
