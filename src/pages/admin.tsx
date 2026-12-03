@@ -3,12 +3,21 @@ import { AlertTriangle, DollarSign, KeyRound, Loader2, Shield, Users, Wallet } f
 import { apiFetch, getApiBase } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { formatGHS, shortenId } from "@/lib/formatters";
+import type { User } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+function matchesWalletSearch(entry: Pick<User, "fullName" | "email" | "phone" | "whatsapp" | "momo" | "role">, query: string) {
+  const searchable = [entry.fullName, entry.email, entry.phone, entry.whatsapp, entry.momo, entry.role]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return searchable.includes(query);
+}
 
 export default function AdminPage() {
   const { user, users, updateUserById } = useAuth();
@@ -324,14 +333,16 @@ export default function AdminPage() {
   const filteredWalletUsers = useMemo(() => {
     const query = walletSearch.trim().toLowerCase();
     if (!query) return nonAdminUsers;
-    return nonAdminUsers.filter((entry) => {
-      const searchable = [entry.fullName, entry.email, entry.phone, entry.whatsapp, entry.momo, entry.role]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-      return searchable.includes(query);
-    });
+    return nonAdminUsers.filter((entry) => matchesWalletSearch(entry, query));
   }, [nonAdminUsers, walletSearch]);
+
+  const handleWalletSearchChange = (value: string) => {
+    setWalletSearch(value);
+    const query = value.trim().toLowerCase();
+    if (!query) return;
+    const match = nonAdminUsers.find((entry) => matchesWalletSearch(entry, query));
+    setWalletAction((current) => ({ ...current, userId: match?.id ?? "" }));
+  };
 
   useEffect(() => {
     setWalletAction((current) => {
@@ -590,7 +601,7 @@ export default function AdminPage() {
                   <Label>Search user</Label>
                   <Input
                     value={walletSearch}
-                    onChange={(event) => setWalletSearch(event.target.value)}
+                    onChange={(event) => handleWalletSearchChange(event.target.value)}
                     placeholder="Search by name or email"
                     className="h-11"
                   />
@@ -611,6 +622,11 @@ export default function AdminPage() {
                       ))
                     )}
                   </select>
+                  {walletAction.userId && (
+                    <p className="text-xs text-slate-500">
+                      Selected: {nonAdminUsers.find((entry) => entry.id === walletAction.userId)?.fullName || "No account selected"}
+                    </p>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
