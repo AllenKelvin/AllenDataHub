@@ -3463,6 +3463,7 @@ app.post('/api/payments/paystack/momo/charge', requireUser, async (req, res) => 
     const response = await fetch('https://api.paystack.co/charge', {
       method: 'POST',
       headers: { Authorization: `Bearer ${PAYSTACK_SECRET}`, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(30_000),
       body: JSON.stringify({
         email,
         amount: Math.round(totalPay * 100),
@@ -3501,6 +3502,7 @@ app.post('/api/payments/paystack/momo/otp', requireUser, async (req, res) => {
   const response = await fetch('https://api.paystack.co/charge/submit_otp', {
     method: 'POST',
     headers: { Authorization: `Bearer ${PAYSTACK_SECRET}`, 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(30_000),
     body: JSON.stringify({ otp, reference }),
   });
   const data = await response.json();

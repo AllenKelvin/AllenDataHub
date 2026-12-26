@@ -83,6 +83,10 @@ export default function WalletPage() {
   }, [user?.id]);
 
   useEffect(() => {
+    setIsPaying(false);
+  }, [user?.id]);
+
+  useEffect(() => {
     const loadPaymentConfig = async () => {
       try {
         const apiBase = (import.meta.env.VITE_API_URL as string | undefined) || "http://127.0.0.1:4000";
@@ -149,6 +153,7 @@ export default function WalletPage() {
   const recentActivityCount = Math.min(userDeposits.length, 6);
 
   const handlePaystack = async () => {
+    setIsPaying(false);
     if (parsedAmount < minTopup) {
       toast({
         title: "Minimum top-up",
@@ -411,10 +416,9 @@ export default function WalletPage() {
                 <Button
                   type="button"
                   onClick={handlePaystack}
-                  disabled={isPaying}
                   className="h-12 w-full rounded-xl bg-orange-500 text-base font-semibold text-white shadow-md shadow-orange-200 hover:bg-orange-600"
                 >
-                  {isPaying ? "Opening Paystack..." : "Proceed to Paystack"}
+                  Proceed to Paystack
                 </Button>
 
                 <p className="flex items-center justify-center gap-2 text-xs text-slate-500">

@@ -57,6 +57,18 @@ export default function CustomPaymentPage() {
           window.clearInterval(poll);
           window.location.assign("/payment-return");
         }
+        if (data.status === "failed") {
+          window.clearInterval(timer);
+          window.clearInterval(poll);
+          setPhase("form");
+          setReference("");
+          setSubmitting(false);
+          toast({
+            title: "Payment failed",
+            description: data.reason === "timeout" ? "The payment approval timed out." : "The mobile-money payment was declined.",
+            variant: "destructive",
+          });
+        }
       } catch {
         // Keep waiting while the server or network is temporarily unavailable.
       }
@@ -89,6 +101,7 @@ export default function CustomPaymentPage() {
       setHint(data.displayText || "Approve the prompt on your phone.");
       setSeconds(180);
       setPhase(data.status === "send_otp" ? "otp" : "waiting");
+      setSubmitting(false);
     } catch (error) {
       toast({
         title: "Payment initialization failed",
@@ -115,6 +128,7 @@ export default function CustomPaymentPage() {
       }
       setHint(data.displayText || "Code accepted. Approve the prompt on your phone.");
       setPhase("waiting");
+      setSubmitting(false);
     } finally {
       setSubmitting(false);
     }
@@ -133,6 +147,14 @@ export default function CustomPaymentPage() {
           <p className="mt-2 max-w-md text-sm text-slate-500">{hint || `Approve the request for ${formatGHS(total)} on ${phone}.`}</p>
           <p className="mt-3 text-xs text-slate-500">Dial *170#, *110# or *500# and open Approvals if no prompt appears.</p>
           <div className="mt-5 rounded-full bg-slate-100 px-5 py-2 text-sm font-bold">Expires in {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</div>
+          <Button type="button" variant="outline" onClick={() => {
+            setPhase("form");
+            setReference("");
+            setOtp("");
+            setSubmitting(false);
+          }} className="mt-5">
+            Cancel payment
+          </Button>
         </div>
       ) : (
       <div className="grid gap-6 md:grid-cols-[1fr_240px]">
