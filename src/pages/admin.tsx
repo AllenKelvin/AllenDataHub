@@ -62,6 +62,8 @@ export default function AdminPage() {
   }>>([]);
   const [payoutForm, setPayoutForm] = useState({ agentId: "", amount: "", note: "" });
   const [processingPayout, setProcessingPayout] = useState<{ id: string; action: "approve" | "hold" } | null>(null);
+  const [payoutAgents, setPayoutAgents] = useState<Array<{ id: string; fullName?: string; email?: string; commissionBalance?: number }>>([]);
+  const [paymentLimits, setPaymentLimits] = useState({ minDeposit: 2, minWithdrawal: 2 });
   const [apiAccounts, setApiAccounts] = useState<Array<{
     id: string;
     fullName?: string;
@@ -105,7 +107,7 @@ export default function AdminPage() {
           apiFetch<{ products?: typeof apiProducts }>('/api/admin/api-products', { userId: user.id }),
           apiFetch<{ withdrawals?: typeof storeWithdrawals }>('/api/admin/store-withdrawals', { userId: user.id }),
           apiFetch<{ commissions?: typeof storeCommissions }>('/api/admin/store-commissions', { userId: user.id }),
-          apiFetch<{ payouts?: typeof payouts }>('/api/admin/payouts', { userId: user.id }),
+          apiFetch<{ payouts?: typeof payouts; agents?: typeof payoutAgents }>('/api/admin/payouts', { userId: user.id }),
         ]);
 
         setSummary(overviewData.summary || { users: 0, orders: 0, refunds: 0, notifications: 0, apiKeys: 0, products: 0, networkSettings: 0, disabledNetworks: [] });
@@ -124,6 +126,11 @@ export default function AdminPage() {
         setStoreWithdrawals(Array.isArray(withdrawalsData?.withdrawals) ? withdrawalsData.withdrawals : []);
         setStoreCommissions(Array.isArray(commissionsData?.commissions) ? commissionsData.commissions : []);
         setPayouts(Array.isArray(payoutsData?.payouts) ? payoutsData.payouts : []);
+        setPayoutAgents(Array.isArray(payoutsData?.agents) ? payoutsData.agents : []);
+        setPaymentLimits({
+          minDeposit: Number(configData?.config?.minDeposit ?? 2),
+          minWithdrawal: Number(configData?.config?.minWithdrawal ?? 2),
+        });
         if (!selectedApiAccountId && accountsData?.accounts?.[0]?.id) {
           setSelectedApiAccountId(accountsData.accounts[0].id);
         }
@@ -232,8 +239,9 @@ export default function AdminPage() {
         body: JSON.stringify({ agentId: payoutForm.agentId, amount, note: payoutForm.note }),
       });
       setPayoutForm({ agentId: "", amount: "", note: "" });
-      const response = await apiFetch<{ payouts?: typeof payouts }>("/api/admin/payouts", { userId: user.id });
+      const response = await apiFetch<{ payouts?: typeof payouts; agents?: typeof payoutAgents }>("/api/admin/payouts", { userId: user.id });
       setPayouts(Array.isArray(response.payouts) ? response.payouts : []);
+      setPayoutAgents(Array.isArray(response.agents) ? response.agents : []);
     } catch (error) {
       window.alert(error instanceof Error ? error.message : "Unable to create payout.");
     }
@@ -253,12 +261,33 @@ export default function AdminPage() {
         userId: user.id,
         body: JSON.stringify(action === "hold" ? { reason } : {}),
       });
-      const response = await apiFetch<{ payouts?: typeof payouts }>("/api/admin/payouts", { userId: user.id });
+      const response = await apiFetch<{ payouts?: typeof payouts; agents?: typeof payoutAgents }>("/api/admin/payouts", { userId: user.id });
       setPayouts(Array.isArray(response.payouts) ? response.payouts : []);
+      setPayoutAgents(Array.isArray(response.agents) ? response.agents : []);
     } catch (error) {
       window.alert(error instanceof Error ? error.message : "Unable to update payout.");
     } finally {
       setProcessingPayout(null);
+    }
+  };
+
+  const savePaymentLimits = async () => {
+    if (!user?.id) return;
+    const minDeposit = Number(paymentLimits.minDeposit);
+    const minWithdrawal = Number(paymentLimits.minWithdrawal);
+    if (minDeposit < 0.01 || minWithdrawal < 0.01) {
+      window.alert("Both minimum amounts must be at least GHS 0.01.");
+      return;
+    }
+    try {
+      await apiFetch("/api/admin/api-config", {
+        method: "PUT",
+        userId: user.id,
+        body: JSON.stringify({ minDeposit, minWithdrawal }),
+      });
+      window.alert("Payment limits updated.");
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Unable to update payment limits.");
     }
   };
 
@@ -565,14 +594,31 @@ export default function AdminPage() {
                   className="h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
                 >
                   <option value="">Select an agent</option>
-                  {users.filter((entry) => entry.role === "agent").map((entry) => (
-                    <option key={entry.id} value={entry.id}>{entry.fullName || entry.email}</option>
+                  {payoutAgents.map((entry) => (
+                    <option key={entry.id} value={entry.id}>{entry.fullName || entry.email} — {formatGHS(entry.commissionBalance || 0)} available</option>
                   ))}
                 </select>
               </div>
               <div className="space-y-2">
                 <Label>Amount (GHS)</Label>
                 <Input type="number" min="0.01" step="0.01" value={payoutForm.amount} onChange={(event) => setPayoutForm((current) => ({ ...current, amount: event.target.value }))} />
+                {payoutForm.agentId && (
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs text-slate-500">
+                      Available: {formatGHS(payoutAgents.find((entry) => entry.id === payoutForm.agentId)?.commissionBalance || 0)}
+                    </p>
+                    <button
+                      type="button"
+                      className="text-xs font-semibold text-violet-600"
+                      onClick={() => {
+                        const available = payoutAgents.find((entry) => entry.id === payoutForm.agentId)?.commissionBalance || 0;
+                        setPayoutForm((current) => ({ ...current, amount: String(Number(available.toFixed(2))) }));
+                      }}
+                    >
+                      Payout all
+                    </button>
+                  </div>
+                )}
               </div>
               <div className="space-y-2">
                 <Label>Note</Label>
@@ -801,6 +847,22 @@ export default function AdminPage() {
 
         {/* Controls Tab */}
         <TabsContent value="controls" className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle>Payment limits</CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-4 md:grid-cols-[1fr_1fr_auto] md:items-end">
+              <div className="space-y-2">
+                <Label>Minimum deposit (GHS)</Label>
+                <Input type="number" min="0.01" step="0.01" value={paymentLimits.minDeposit} onChange={(event) => setPaymentLimits((current) => ({ ...current, minDeposit: Number(event.target.value) }))} />
+              </div>
+              <div className="space-y-2">
+                <Label>Minimum withdrawal (GHS)</Label>
+                <Input type="number" min="0.01" step="0.01" value={paymentLimits.minWithdrawal} onChange={(event) => setPaymentLimits((current) => ({ ...current, minWithdrawal: Number(event.target.value) }))} />
+              </div>
+              <Button onClick={() => void savePaymentLimits()}>Save limits</Button>
+            </CardContent>
+          </Card>
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2"><AlertTriangle className="h-5 w-5" /> Network controls</CardTitle>

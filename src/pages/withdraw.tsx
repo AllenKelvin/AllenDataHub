@@ -30,6 +30,7 @@ export default function WithdrawPage() {
   const [network, setNetwork] = useState("MTN");
   const [submitting, setSubmitting] = useState(false);
   const [withdrawals, setWithdrawals] = useState<Withdrawal[]>([]);
+  const [minWithdrawal, setMinWithdrawal] = useState(2);
 
   const parsedAmount = Number(amount || 0);
   const receiveAmount = useMemo(() => Math.max(0, parsedAmount - 1), [parsedAmount]);
@@ -37,6 +38,9 @@ export default function WithdrawPage() {
   useEffect(() => {
     if (!user?.id) return;
     void refreshUser();
+    void apiFetch<{ config?: { minWithdrawal?: number } }>("/api/payment-config")
+      .then((data) => setMinWithdrawal(Number(data.config?.minWithdrawal ?? 2)))
+      .catch(() => setMinWithdrawal(2));
     void apiFetch<{ withdrawals?: Withdrawal[] }>("/api/agent/withdrawals", { userId: user.id })
       .then((data) => setWithdrawals(Array.isArray(data.withdrawals) ? data.withdrawals : []))
       .catch(() => setWithdrawals([]));
@@ -58,8 +62,8 @@ export default function WithdrawPage() {
 
   const submitWithdrawal = async () => {
     if (submitting) return;
-    if (!Number.isFinite(parsedAmount) || parsedAmount < 10 || parsedAmount > 5000) {
-      toast({ title: "Invalid amount", description: "Enter between GHS 10 and GHS 5,000.", variant: "destructive" });
+    if (!Number.isFinite(parsedAmount) || parsedAmount < minWithdrawal || parsedAmount > 5000) {
+      toast({ title: "Invalid amount", description: `Enter between GHS ${minWithdrawal.toFixed(2)} and GHS 5,000.`, variant: "destructive" });
       return;
     }
     if (!phone.trim()) {
@@ -125,9 +129,16 @@ export default function WithdrawPage() {
             </div>
             <div className="space-y-2">
               <Label htmlFor="withdraw-amount">Amount (GHS)</Label>
-              <Input id="withdraw-amount" type="number" min="10" max="5000" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" />
+              <Input id="withdraw-amount" type="number" min={minWithdrawal} max="5000" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" />
+              <div className="flex flex-wrap gap-2 pt-1">
+                {[2, 25, 50, 100].filter((value) => value <= (user.walletBalance || 0)).map((value) => (
+                  <button key={value} type="button" onClick={() => setAmount(String(value))} className="h-9 rounded-full border border-slate-200 px-4 text-sm font-semibold hover:bg-slate-50">GH₵ {value}</button>
+                ))}
+                <button type="button" onClick={() => setAmount(String(Math.min(5000, user.walletBalance || 0)))} className="h-9 rounded-full border border-slate-200 px-4 text-sm font-semibold hover:bg-slate-50">Max</button>
+              </div>
+              <p className="text-xs text-slate-500">Minimum withdrawal: GHS {minWithdrawal.toFixed(2)}.</p>
             </div>
-            {parsedAmount >= 10 && (
+            {parsedAmount >= minWithdrawal && (
               <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
                 <div className="flex justify-between"><span>Transfer fee</span><span className="font-semibold">GHS 1.00</span></div>
                 <div className="flex justify-between border-t pt-2 font-bold"><span>Amount received</span><span>{formatGHS(receiveAmount)}</span></div>

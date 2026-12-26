@@ -30,7 +30,6 @@ import { useToast } from "@/hooks/use-toast";
 import { useLocation } from "wouter";
 
 const ADMIN_FEE = 0.03;
-const MIN_TOPUP = 5;
 
 const SEND_CLAIM_ADVANTAGES = [
   "Instant wallet credit after claim",
@@ -65,6 +64,7 @@ export default function WalletPage() {
   const [filter, setFilter] = useState("all");
   const [selectedDeposit, setSelectedDeposit] = useState<string | null>(null);
   const [payouts, setPayouts] = useState<any[]>([]);
+  const [minTopup, setMinTopup] = useState(2);
 
   const balance = user?.walletBalance ?? 0;
   const change = 0;
@@ -81,6 +81,20 @@ export default function WalletPage() {
   useEffect(() => {
     if (user?.id) void refreshUser();
   }, [user?.id]);
+
+  useEffect(() => {
+    const loadPaymentConfig = async () => {
+      try {
+        const apiBase = (import.meta.env.VITE_API_URL as string | undefined) || "http://127.0.0.1:4000";
+        const response = await fetch(`${apiBase}/api/payment-config`);
+        const data = await response.json();
+        if (response.ok) setMinTopup(Number(data.config?.minDeposit ?? 2));
+      } catch {
+        setMinTopup(2);
+      }
+    };
+    void loadPaymentConfig();
+  }, []);
 
   const userDeposits = useMemo(
     () =>
@@ -135,10 +149,10 @@ export default function WalletPage() {
   const recentActivityCount = Math.min(userDeposits.length, 6);
 
   const handlePaystack = async () => {
-    if (parsedAmount < MIN_TOPUP) {
+    if (parsedAmount < minTopup) {
       toast({
         title: "Minimum top-up",
-        description: `Enter at least GHS ${MIN_TOPUP}.00`,
+        description: `Enter at least GHS ${minTopup.toFixed(2)}`,
         variant: "destructive",
       });
       return;
@@ -157,8 +171,8 @@ export default function WalletPage() {
   };
 
   const handleMtnMomo = async () => {
-    if (parsedAmount < MIN_TOPUP) {
-      toast({ title: "Minimum top-up", description: `Enter at least GHS ${MIN_TOPUP}.00`, variant: "destructive" });
+    if (parsedAmount < minTopup) {
+      toast({ title: "Minimum top-up", description: `Enter at least GHS ${minTopup.toFixed(2)}`, variant: "destructive" });
       return;
     }
     if (!user?.id) {
@@ -352,7 +366,7 @@ export default function WalletPage() {
                       Amount (GHS)
                     </Label>
                     <Badge className="border-transparent bg-amber-100 text-amber-800 hover:bg-amber-100">
-                      Min GHS {MIN_TOPUP}
+                      Min GHS {minTopup.toFixed(2)}
                     </Badge>
                   </div>
                   <div className="relative">
@@ -362,7 +376,7 @@ export default function WalletPage() {
                     <Input
                       id="topup-amount"
                       type="number"
-                      min={MIN_TOPUP}
+                      min={minTopup}
                       step="0.01"
                       placeholder="0.00"
                       value={amount}
@@ -377,7 +391,7 @@ export default function WalletPage() {
                   <span className="font-bold text-orange-600">3%</span>
                 </div>
 
-                {parsedAmount >= MIN_TOPUP && (
+                {parsedAmount >= minTopup && (
                   <div className="space-y-2 rounded-xl border border-slate-100 bg-slate-50 px-4 py-3 text-sm">
                     <div className="flex justify-between text-slate-600">
                       <span>Amount to receive</span>
@@ -426,7 +440,7 @@ export default function WalletPage() {
                   <Input
                     id="mtn-momo-amount"
                     type="number"
-                    min={MIN_TOPUP}
+                    min={minTopup}
                     step="0.01"
                     placeholder="0.00"
                     value={amount}
@@ -438,7 +452,7 @@ export default function WalletPage() {
                   <span className="font-medium text-slate-600">Admin Fee</span>
                   <span className="font-bold text-orange-600">3%</span>
                 </div>
-                {parsedAmount >= MIN_TOPUP && (
+                {parsedAmount >= minTopup && (
                   <div className="flex justify-between rounded-xl border border-slate-100 bg-slate-50 px-4 py-3 text-sm font-semibold">
                     <span>Total charged</span>
                     <span>{formatGHS(totalPay)}</span>

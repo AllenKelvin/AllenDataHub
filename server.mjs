@@ -322,7 +322,12 @@ const DEFAULT_NETWORK_SETTINGS = [
   { network: 'Telecel', enabled: true },
 ];
 
-const DEFAULT_API_CONFIG = { enabled: true, note: 'API access active' };
+const DEFAULT_API_CONFIG = {
+  enabled: true,
+  note: 'API access active',
+  minDeposit: 2,
+  minWithdrawal: 2,
+};
 
 let client;
 let db;
@@ -3114,8 +3119,10 @@ app.get('/api/deposits', requireUser, async (req, res) => {
 app.post('/api/payments/mtn-momo/initialize', requireUser, async (req, res) => {
   const amount = Number(req.body?.amount || 0);
   const phone = normalizeMtnMomoPhone(req.body?.phone || req.user.momo || req.user.phone);
-  if (amount < 5 || !Number.isFinite(amount)) {
-    return res.status(400).json({ ok: false, error: 'Minimum top-up is GHS 5.' });
+  const paymentConfig = await db.collection('api_config').findOne({}) || DEFAULT_API_CONFIG;
+  const minDeposit = Number(paymentConfig.minDeposit ?? DEFAULT_API_CONFIG.minDeposit);
+  if (!Number.isFinite(amount) || amount < minDeposit) {
+    return res.status(400).json({ ok: false, error: `Minimum top-up is GHS ${minDeposit.toFixed(2)}.` });
   }
   if (!phone) {
     return res.status(400).json({ ok: false, error: 'Enter a valid Ghana mobile money number.' });
@@ -3293,11 +3300,13 @@ app.post('/api/payments/mtn-momo/verify', requireUser, async (req, res) => {
 
 async function initializePaystackPayment(req, res) {
   const amount = Number(req.body?.amount || 0);
+  const paymentConfig = await db.collection('api_config').findOne({}) || DEFAULT_API_CONFIG;
+  const minDeposit = Number(paymentConfig.minDeposit ?? DEFAULT_API_CONFIG.minDeposit);
   if (!req.user && !req.body?.userId) {
     return res.status(401).json({ ok: false, error: 'Authentication required.' });
   }
-  if (amount < 5) {
-    return res.status(400).json({ ok: false, error: 'Minimum top-up is GHS 5.' });
+  if (!Number.isFinite(amount) || amount < minDeposit) {
+    return res.status(400).json({ ok: false, error: `Minimum top-up is GHS ${minDeposit.toFixed(2)}.` });
   }
 
   const user = req.user || (await getUserById(String(req.body?.userId)));
@@ -3395,16 +3404,161 @@ app.post('/api/payments/paystack/initialize', requireUser, async (req, res) => {
   return initializePaystackPayment(req, res);
 });
 
+app.get('/api/payment-config', async (_req, res) => {
+  const config = await db.collection('api_config').findOne({}) || DEFAULT_API_CONFIG;
+  res.json({
+    ok: true,
+    config: {
+      minDeposit: Number(config.minDeposit ?? DEFAULT_API_CONFIG.minDeposit),
+      minWithdrawal: Number(config.minWithdrawal ?? DEFAULT_API_CONFIG.minWithdrawal),
+    },
+  });
+});
+
+app.post('/api/payments/paystack/momo/charge', requireUser, async (req, res) => {
+  if (!PAYSTACK_SECRET) return res.status(503).json({ ok: false, error: 'Paystack is not configured.' });
+  const amount = Number(req.body?.amount || 0);
+  const phone = String(req.body?.phone || '').replace(/\D/g, '');
+  const provider = String(req.body?.provider || '').toLowerCase();
+  const email = getPaystackEmailForUser(req.user);
+  const paymentConfig = await db.collection('api_config').findOne({}) || DEFAULT_API_CONFIG;
+  const minDeposit = Number(paymentConfig.minDeposit ?? DEFAULT_API_CONFIG.minDeposit);
+  if (!Number.isFinite(amount) || amount < minDeposit) {
+    return res.status(400).json({ ok: false, error: `Minimum top-up is GHS ${minDeposit.toFixed(2)}.` });
+  }
+  if (!['mtn', 'vod', 'atl'].includes(provider)) {
+    return res.status(400).json({ ok: false, error: 'Choose a valid mobile money network.' });
+  }
+  let accountNumber = phone;
+  if (accountNumber.startsWith('0') && accountNumber.length === 10) accountNumber = `233${accountNumber.slice(1)}`;
+  if (!/^233\d{9}$/.test(accountNumber)) {
+    return res.status(400).json({ ok: false, error: 'Enter a valid Ghana mobile money number.' });
+  }
+
+  const creditAmount = Number(amount.toFixed(2));
+  const fee = Number((creditAmount * 0.03).toFixed(2));
+  const totalPay = Number((creditAmount + fee).toFixed(2));
+  const reference = `MOMO-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
+  const now = new Date().toISOString();
+  await db.collection('deposits').insertOne({
+    id: makeId('dep'),
+    userId: req.user.id,
+    amount: creditAmount,
+    fee,
+    totalPay,
+    method: 'mobile_money',
+    platform: 'paystack-momo',
+    provider,
+    phone: accountNumber,
+    reference,
+    status: 'Pending',
+    balBefore: Number(req.user.walletBalance || 0),
+    balAfter: Number(req.user.walletBalance || 0),
+    handledBy: 'paystack',
+    date: now,
+    createdAt: now,
+  });
+
+  try {
+    const response = await fetch('https://api.paystack.co/charge', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${PAYSTACK_SECRET}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email,
+        amount: Math.round(totalPay * 100),
+        currency: 'GHS',
+        reference,
+        mobile_money: { phone: accountNumber, provider },
+        metadata: { project: 'ALLENDATAHUB', userId: req.user.id, creditAmount, source: 'custom-paystack-momo' },
+      }),
+    });
+    const data = await response.json();
+    if (!response.ok || !data.status) {
+      await db.collection('deposits').updateOne({ reference }, { $set: { status: 'Failed', paymentError: data.message || 'Paystack charge failed.', updatedAt: new Date().toISOString() } });
+      return res.status(400).json({ ok: false, error: data.message || 'Paystack charge failed.' });
+    }
+    await db.collection('deposits').updateOne({ reference }, { $set: { paystackStatus: data.data?.status || '', initializedAt: now, updatedAt: now } });
+    const paystackStatus = String(data.data?.status || '').toLowerCase();
+    return res.json({
+      ok: true,
+      status: paystackStatus === 'send_otp' ? 'send_otp' : 'pay_offline',
+      reference,
+      displayText: data.data?.display_text || 'Approve the prompt on your phone.',
+    });
+  } catch (error) {
+    await db.collection('deposits').updateOne({ reference }, { $set: { status: 'Failed', paymentError: error instanceof Error ? error.message : 'Paystack charge failed.', updatedAt: new Date().toISOString() } });
+    return res.status(502).json({ ok: false, error: error instanceof Error ? error.message : 'Paystack charge failed.' });
+  }
+});
+
+app.post('/api/payments/paystack/momo/otp', requireUser, async (req, res) => {
+  if (!PAYSTACK_SECRET) return res.status(503).json({ ok: false, error: 'Paystack is not configured.' });
+  const reference = String(req.body?.reference || '').trim();
+  const otp = String(req.body?.otp || '').trim();
+  if (!reference || !otp) return res.status(400).json({ ok: false, error: 'Reference and OTP are required.' });
+  const deposit = await db.collection('deposits').findOne({ reference, userId: req.user.id });
+  if (!deposit) return res.status(404).json({ ok: false, error: 'Payment not found.' });
+  const response = await fetch('https://api.paystack.co/charge/submit_otp', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${PAYSTACK_SECRET}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ otp, reference }),
+  });
+  const data = await response.json();
+  if (!response.ok || !data.status) return res.json({ ok: false, status: 'failed', reason: 'wrong_otp', reference });
+  const status = String(data.data?.status || '').toLowerCase();
+  return res.json({ ok: true, status: status === 'send_otp' ? 'send_otp' : 'pay_offline', reference, displayText: data.data?.display_text || 'Approve the prompt on your phone.' });
+});
+
+app.post('/api/payments/paystack/momo/status', requireUser, async (req, res) => {
+  const reference = String(req.body?.reference || '').trim();
+  if (!reference) return res.status(400).json({ ok: false, error: 'Reference is required.' });
+  const deposit = await db.collection('deposits').findOne({ reference, userId: req.user.id });
+  if (!deposit) return res.status(404).json({ ok: false, error: 'Payment not found.' });
+  if (deposit.status === 'Credited' || deposit.status === 'Completed') return res.json({ status: 'success', reference });
+  if (deposit.status === 'Failed') return res.json({ status: 'failed', reason: 'declined', reference });
+  if (!PAYSTACK_SECRET) return res.json({ status: 'pending', reference });
+  try {
+    const response = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
+      headers: { Authorization: `Bearer ${PAYSTACK_SECRET}` },
+    });
+    const data = await response.json();
+    if (data.status && data.data?.status === 'success') {
+      const result = await creditWalletForSuccessfulDeposit({
+        userId: req.user.id,
+        amount: Number(deposit.amount),
+        reference,
+        source: 'paystack_momo_verification',
+        metadata: { project: 'ALLENDATAHUB', provider: deposit.provider },
+        platform: 'paystack-momo',
+        method: 'mobile_money',
+      });
+      if (result.ok) return res.json({ status: 'success', reference });
+    }
+  } catch {
+    return res.json({ status: 'pending', reference });
+  }
+  return res.json({ status: 'pending', reference });
+});
+
 app.get('/api/admin/payouts', requireAdmin, async (_req, res) => {
   const payouts = await db.collection('agent_payouts').find({}).sort({ createdAt: -1 }).limit(200).toArray();
-  const agentIds = [...new Set(payouts.map((entry) => entry.agentId).filter(Boolean))];
+  const agentIds = [...new Set([
+    ...payouts.map((entry) => entry.agentId).filter(Boolean),
+    ...await db.collection('users').distinct('id', { role: 'agent' }),
+  ])];
   const agents = await db.collection('users').find({ id: { $in: agentIds } })
     .project({ id: 1, fullName: 1, username: 1, email: 1, phone: 1 })
     .toArray();
+  const stores = await db.collection('agent_stores').find({ agentId: { $in: agentIds } }).toArray();
+  const storesByAgentId = new Map(stores.map((store) => [String(store.agentId), store]));
   const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
   res.json({
     ok: true,
     payouts: payouts.map((entry) => ({ ...entry, agent: agentsById.get(entry.agentId) || null })),
+    agents: agents.map((agent) => ({
+      ...agent,
+      commissionBalance: Number(storesByAgentId.get(agent.id)?.walletBalance || 0),
+    })),
   });
 });
 
@@ -3419,11 +3573,25 @@ app.post('/api/admin/payouts', requireAdmin, async (req, res) => {
   if (!agent || agent.role !== 'agent') {
     return res.status(404).json({ ok: false, error: 'Agent account not found.' });
   }
+  const store = await db.collection('agent_stores').findOne({ agentId });
+  const availableCommission = Number(store?.walletBalance || 0);
+  const pendingPayouts = await db.collection('agent_payouts').aggregate([
+    { $match: { agentId, status: 'Pending' } },
+    { $group: { _id: null, total: { $sum: '$amount' } } },
+  ]).toArray();
+  const pendingAmount = Number(pendingPayouts[0]?.total || 0);
+  const payoutAmount = Number(amount.toFixed(2));
+  if (payoutAmount > Math.max(0, availableCommission - pendingAmount)) {
+    return res.status(400).json({
+      ok: false,
+      error: `Payout exceeds the available commission balance. Available: GHS ${Math.max(0, availableCommission - pendingAmount).toFixed(2)}.`,
+    });
+  }
   const now = new Date().toISOString();
   const payout = {
     id: makeId('payout'),
     agentId,
-    amount: Number(amount.toFixed(2)),
+    amount: payoutAmount,
     note,
     status: 'Pending',
     createdBy: req.user.id,
@@ -3449,6 +3617,21 @@ app.post('/api/admin/payouts/:id/approve', requireAdmin, async (req, res) => {
         { session },
       );
       if (transition.modifiedCount !== 1) throw Object.assign(new Error('Payout has already been handled.'), { statusCode: 409 });
+      const storeDebit = await db.collection('agent_stores').findOneAndUpdate(
+        { agentId: payout.agentId, walletBalance: { $gte: Number(payout.amount) } },
+        { $inc: { walletBalance: -Number(payout.amount) }, $set: { updatedAt: now } },
+        { returnDocument: 'after', session },
+      );
+      if (!storeDebit) throw Object.assign(new Error('The agent commission balance is insufficient.'), { statusCode: 409 });
+      await db.collection('store_ledger').insertOne({
+        id: makeId('ledger'),
+        storeId: String(storeDebit._id || payout.agentId),
+        agentId: payout.agentId,
+        type: 'payout',
+        amount: -Number(payout.amount),
+        reference: payout.id,
+        createdAt: now,
+      }, { session });
       const walletResult = await db.collection('users').findOneAndUpdate(
         { id: payout.agentId },
         { $inc: { walletBalance: Number(payout.amount) } },
@@ -3511,10 +3694,12 @@ app.post('/api/agent/withdrawals', requireAgent, async (req, res) => {
   const amount = Number(req.body?.amount);
   const phone = String(req.body?.phone || '').trim();
   const network = String(req.body?.network || 'MTN').trim().toUpperCase();
+  const paymentConfig = await db.collection('api_config').findOne({}) || DEFAULT_API_CONFIG;
+  const minWithdrawal = Number(paymentConfig.minWithdrawal ?? DEFAULT_API_CONFIG.minWithdrawal);
   const bankCodes = { MTN: 'MTN', TELECEL: 'VOD', VOD: 'VOD', AIRTELTIGO: 'ATL', ATL: 'ATL' };
   const bankCode = bankCodes[network];
-  if (!Number.isFinite(amount) || amount < 10 || amount > 5000) {
-    return res.status(400).json({ ok: false, error: 'Enter a withdrawal amount between GHS 10 and GHS 5,000.' });
+  if (!Number.isFinite(amount) || amount < minWithdrawal || amount > 5000) {
+    return res.status(400).json({ ok: false, error: `Enter a withdrawal amount between GHS ${minWithdrawal.toFixed(2)} and GHS 5,000.` });
   }
   if (!bankCode) return res.status(400).json({ ok: false, error: 'Choose a valid mobile money network.' });
   const digits = phone.replace(/\D/g, '');
@@ -4332,6 +4517,18 @@ app.get('/api/admin/api-config', requireAdmin, async (_req, res) => {
 
 app.put('/api/admin/api-config', requireAdmin, async (req, res) => {
   const patch = req.body || {};
+  if (patch.minDeposit != null) {
+    patch.minDeposit = Number(patch.minDeposit);
+    if (!Number.isFinite(patch.minDeposit) || patch.minDeposit < 0.01) {
+      return res.status(400).json({ ok: false, error: 'Minimum deposit must be at least GHS 0.01.' });
+    }
+  }
+  if (patch.minWithdrawal != null) {
+    patch.minWithdrawal = Number(patch.minWithdrawal);
+    if (!Number.isFinite(patch.minWithdrawal) || patch.minWithdrawal < 0.01) {
+      return res.status(400).json({ ok: false, error: 'Minimum withdrawal must be at least GHS 0.01.' });
+    }
+  }
   const result = await db.collection('api_config').findOneAndUpdate(
     {},
     { $set: patch },
