@@ -131,7 +131,7 @@ export default function WithdrawPage() {
               <Label htmlFor="withdraw-amount">Amount (GHS)</Label>
               <Input id="withdraw-amount" type="number" min={minWithdrawal} max="5000" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" />
               <div className="flex flex-wrap gap-2 pt-1">
-                {[2, 25, 50, 100].filter((value) => value <= (user.walletBalance || 0)).map((value) => (
+                {[minWithdrawal, 25, 50, 100].filter((value, index, values) => value <= (user.walletBalance || 0) && values.indexOf(value) === index).map((value) => (
                   <button key={value} type="button" onClick={() => setAmount(String(value))} className="h-9 rounded-full border border-slate-200 px-4 text-sm font-semibold hover:bg-slate-50">GH₵ {value}</button>
                 ))}
                 <button type="button" onClick={() => setAmount(String(Math.min(5000, user.walletBalance || 0)))} className="h-9 rounded-full border border-slate-200 px-4 text-sm font-semibold hover:bg-slate-50">Max</button>

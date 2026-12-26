@@ -3542,15 +3542,27 @@ app.post('/api/payments/paystack/momo/status', requireUser, async (req, res) => 
 
 app.get('/api/admin/payouts', requireAdmin, async (_req, res) => {
   const payouts = await db.collection('agent_payouts').find({}).sort({ createdAt: -1 }).limit(200).toArray();
-  const agentIds = [...new Set([
-    ...payouts.map((entry) => entry.agentId).filter(Boolean),
-    ...await db.collection('users').distinct('id', { role: 'agent' }),
-  ])];
+  const agentIds = await db.collection('users').distinct('id', { role: 'agent' });
+  for (const payout of payouts) {
+    if (payout.agentId && !agentIds.includes(payout.agentId)) agentIds.push(payout.agentId);
+  }
   const agents = await db.collection('users').find({ id: { $in: agentIds } })
-    .project({ id: 1, fullName: 1, username: 1, email: 1, phone: 1 })
+    .project({ id: 1, fullName: 1, username: 1, email: 1, phone: 1, role: 1 })
     .toArray();
-  const stores = await db.collection('agent_stores').find({ agentId: { $in: agentIds } }).toArray();
-  const storesByAgentId = new Map(stores.map((store) => [String(store.agentId), store]));
+  const stores = await db.collection('agent_stores').find({
+    $or: [
+      { agentId: { $in: agentIds } },
+      { agentId: { $exists: false } },
+    ],
+  }).toArray();
+  const storesByAgentId = new Map();
+  for (const store of stores) {
+    if (store.agentId) storesByAgentId.set(String(store.agentId), store);
+    else if (store._id) {
+      const matchingAgent = agents.find((agent) => String(store._id) === String(agent.id));
+      if (matchingAgent) storesByAgentId.set(String(matchingAgent.id), store);
+    }
+  }
   const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
   res.json({
     ok: true,
@@ -3573,7 +3585,9 @@ app.post('/api/admin/payouts', requireAdmin, async (req, res) => {
   if (!agent || agent.role !== 'agent') {
     return res.status(404).json({ ok: false, error: 'Agent account not found.' });
   }
-  const store = await db.collection('agent_stores').findOne({ agentId });
+  const storeKeys = [{ agentId }];
+  if (ObjectId.isValid(String(agentId))) storeKeys.push({ _id: new ObjectId(agentId) });
+  const store = await db.collection('agent_stores').findOne({ $or: storeKeys });
   const availableCommission = Number(store?.walletBalance || 0);
   const pendingPayouts = await db.collection('agent_payouts').aggregate([
     { $match: { agentId, status: 'Pending' } },
@@ -3617,8 +3631,10 @@ app.post('/api/admin/payouts/:id/approve', requireAdmin, async (req, res) => {
         { session },
       );
       if (transition.modifiedCount !== 1) throw Object.assign(new Error('Payout has already been handled.'), { statusCode: 409 });
+      const storeKeys = [{ agentId: payout.agentId }];
+      if (ObjectId.isValid(String(payout.agentId))) storeKeys.push({ _id: new ObjectId(payout.agentId) });
       const storeDebit = await db.collection('agent_stores').findOneAndUpdate(
-        { agentId: payout.agentId, walletBalance: { $gte: Number(payout.amount) } },
+        { $or: storeKeys, walletBalance: { $gte: Number(payout.amount) } },
         { $inc: { walletBalance: -Number(payout.amount) }, $set: { updatedAt: now } },
         { returnDocument: 'after', session },
       );
@@ -4534,7 +4550,8 @@ app.put('/api/admin/api-config', requireAdmin, async (req, res) => {
     { $set: patch },
     { upsert: true, returnDocument: 'after' }
   );
-  res.json({ ok: true, config: result.value || patch });
+  const config = await db.collection('api_config').findOne({}) || DEFAULT_API_CONFIG;
+  res.json({ ok: true, config });
 });
 
 app.post('/api/admin/wallet', requireAdmin, async (req, res) => {

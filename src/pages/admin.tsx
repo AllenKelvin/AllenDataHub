@@ -126,7 +126,15 @@ export default function AdminPage() {
         setStoreWithdrawals(Array.isArray(withdrawalsData?.withdrawals) ? withdrawalsData.withdrawals : []);
         setStoreCommissions(Array.isArray(commissionsData?.commissions) ? commissionsData.commissions : []);
         setPayouts(Array.isArray(payoutsData?.payouts) ? payoutsData.payouts : []);
-        setPayoutAgents(Array.isArray(payoutsData?.agents) ? payoutsData.agents : []);
+        const serverPayoutAgents = Array.isArray(payoutsData?.agents) ? payoutsData.agents : [];
+        setPayoutAgents(serverPayoutAgents.length
+          ? serverPayoutAgents
+          : users.filter((entry) => entry.role === "agent").map((entry) => ({
+              id: entry.id,
+              fullName: entry.fullName,
+              email: entry.email,
+              commissionBalance: 0,
+            })));
         setPaymentLimits({
           minDeposit: Number(configData?.config?.minDeposit ?? 2),
           minWithdrawal: Number(configData?.config?.minWithdrawal ?? 2),
@@ -280,10 +288,14 @@ export default function AdminPage() {
       return;
     }
     try {
-      await apiFetch("/api/admin/api-config", {
+      const response = await apiFetch<{ config?: { minDeposit?: number; minWithdrawal?: number } }>("/api/admin/api-config", {
         method: "PUT",
         userId: user.id,
         body: JSON.stringify({ minDeposit, minWithdrawal }),
+      });
+      setPaymentLimits({
+        minDeposit: Number(response.config?.minDeposit ?? minDeposit),
+        minWithdrawal: Number(response.config?.minWithdrawal ?? minWithdrawal),
       });
       window.alert("Payment limits updated.");
     } catch (error) {
