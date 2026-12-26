@@ -376,6 +376,19 @@ function normalizeHubnetOrderErrorMessage(message) {
     .replace(/\s+$/g, '');
 }
 
+function getHubnetInsufficientBalanceMessage(data) {
+  const messages = [
+    data?.reason,
+    data?.error,
+    data?.message,
+    data?.data?.reason,
+    data?.data?.error,
+    data?.data?.message,
+  ].filter((message) => typeof message === 'string');
+  const insufficientBalancePattern = /(?:insufficient|not enough|too little|low|inadequate|no)\s+(?:(?:available|account|wallet|hubnet|vendor)\s+)*(?:balance|funds?|credit)|(?:balance|funds?|credit)\s+(?:is\s+)?(?:insufficient|too low|not enough)/i;
+  return messages.find((message) => insufficientBalancePattern.test(message)) || null;
+}
+
 async function purchaseWithHubnet({ phone, size, network, reference, webhookUrl }) {
   if (!HUBNET_API_KEY) return { success: false, error: 'HUBNET_API_KEY is not configured.' };
 
@@ -403,16 +416,17 @@ async function purchaseWithHubnet({ phone, size, network, reference, webhookUrl 
     const data = await response.json().catch(() => ({}));
     const responseStatus = String(data.status || data.data?.status || '').toLowerCase();
     const responseCode = String(data.message || data.code || data.data?.code || '').toLowerCase();
+    const insufficientBalanceMessage = getHubnetInsufficientBalanceMessage(data);
     const accepted = data.status === true
       || ['accepted', 'success', 'successful', 'processing', 'pending'].includes(responseStatus)
       || responseCode === '0000'
       || responseCode.includes('transaction initiated')
       || responseCode.includes('successfully placed');
-    if (!response.ok || !accepted) {
+    if (!response.ok || insufficientBalanceMessage || !accepted) {
       return {
         success: false,
-        error: data.reason || data.error || data.message || data.data?.message || `Hubnet request failed with status ${response.status}`,
-        statusCode: response.status,
+        error: insufficientBalanceMessage || data.reason || data.error || data.message || data.data?.message || `Hubnet request failed with status ${response.status}`,
+        statusCode: response.ok ? 502 : response.status,
         details: data,
       };
     }
@@ -766,6 +780,8 @@ async function ensureSeedData() {
     'agent_pricing',
     'store_ledger',
     'store_withdrawals',
+    'agent_payouts',
+    'agent_withdrawals',
   ];
 
   for (const collectionName of requiredCollections) {
@@ -782,6 +798,10 @@ async function ensureSeedData() {
   await db.collection('store_ledger').createIndex({ reference: 1 }, { unique: true });
   await db.collection('store_withdrawals').createIndex({ id: 1 }, { unique: true });
   await db.collection('store_withdrawals').createIndex({ agentId: 1, requestId: 1 }, { unique: true });
+  await db.collection('agent_payouts').createIndex({ id: 1 }, { unique: true });
+  await db.collection('agent_payouts').createIndex({ agentId: 1, createdAt: -1 });
+  await db.collection('agent_withdrawals').createIndex({ id: 1 }, { unique: true });
+  await db.collection('agent_withdrawals').createIndex({ reference: 1 }, { unique: true });
 
   // TODO: Enable merge after network connectivity is restored
   // await mergeLegacyCollections();
@@ -2329,6 +2349,10 @@ app.get('/api/agent/store/withdrawals', requireAgent, async (req, res) => {
 });
 
 app.post('/api/agent/store/withdrawals', requireAgent, async (req, res) => {
+  return res.status(410).json({
+    ok: false,
+    error: 'Mini-store transfer requests are no longer available. Payouts are added by the administrator to your wallet, then can be withdrawn from the Withdraw page.',
+  });
   const amount = Number(Number(req.body?.amount).toFixed(2));
   const requestId = String(req.body?.requestId || '').trim();
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -3371,6 +3395,212 @@ app.post('/api/payments/paystack/initialize', requireUser, async (req, res) => {
   return initializePaystackPayment(req, res);
 });
 
+app.get('/api/admin/payouts', requireAdmin, async (_req, res) => {
+  const payouts = await db.collection('agent_payouts').find({}).sort({ createdAt: -1 }).limit(200).toArray();
+  const agentIds = [...new Set(payouts.map((entry) => entry.agentId).filter(Boolean))];
+  const agents = await db.collection('users').find({ id: { $in: agentIds } })
+    .project({ id: 1, fullName: 1, username: 1, email: 1, phone: 1 })
+    .toArray();
+  const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
+  res.json({
+    ok: true,
+    payouts: payouts.map((entry) => ({ ...entry, agent: agentsById.get(entry.agentId) || null })),
+  });
+});
+
+app.post('/api/admin/payouts', requireAdmin, async (req, res) => {
+  const agentId = String(req.body?.agentId || '').trim();
+  const amount = Number(req.body?.amount);
+  const note = String(req.body?.note || '').trim();
+  if (!agentId || !Number.isFinite(amount) || amount <= 0) {
+    return res.status(400).json({ ok: false, error: 'Select an agent and enter a valid payout amount.' });
+  }
+  const agent = await getUserById(agentId);
+  if (!agent || agent.role !== 'agent') {
+    return res.status(404).json({ ok: false, error: 'Agent account not found.' });
+  }
+  const now = new Date().toISOString();
+  const payout = {
+    id: makeId('payout'),
+    agentId,
+    amount: Number(amount.toFixed(2)),
+    note,
+    status: 'Pending',
+    createdBy: req.user.id,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db.collection('agent_payouts').insertOne(payout);
+  res.status(201).json({ ok: true, payout });
+});
+
+app.post('/api/admin/payouts/:id/approve', requireAdmin, async (req, res) => {
+  const session = client.startSession();
+  try {
+    let payoutResult = null;
+    await session.withTransaction(async () => {
+      const payout = await db.collection('agent_payouts').findOne({ id: req.params.id }, { session });
+      if (!payout) throw Object.assign(new Error('Payout not found.'), { statusCode: 404 });
+      if (payout.status !== 'Pending') throw Object.assign(new Error(`Payout is ${String(payout.status).toLowerCase()}.`), { statusCode: 409 });
+      const now = new Date().toISOString();
+      const transition = await db.collection('agent_payouts').updateOne(
+        { id: payout.id, status: 'Pending' },
+        { $set: { status: 'Approved', approvedBy: req.user.id, approvedAt: now, updatedAt: now } },
+        { session },
+      );
+      if (transition.modifiedCount !== 1) throw Object.assign(new Error('Payout has already been handled.'), { statusCode: 409 });
+      const walletResult = await db.collection('users').findOneAndUpdate(
+        { id: payout.agentId },
+        { $inc: { walletBalance: Number(payout.amount) } },
+        { returnDocument: 'after', session },
+      );
+      if (!walletResult) throw new Error('Agent wallet was not found.');
+      payoutResult = {
+        payout,
+        walletBalance: Number(walletResult.walletBalance || 0),
+        approvedAt: now,
+      };
+    });
+    if (payoutResult) {
+      await createNotification(payoutResult.payout.agentId, 'Payout approved', `An approved payout of GHS ${Number(payoutResult.payout.amount).toFixed(2)} has been added to your wallet.`, 'deposit');
+    }
+    return res.json({ ok: true, ...payoutResult });
+  } catch (error) {
+    const statusCode = error?.statusCode || 500;
+    return res.status(statusCode).json({ ok: false, error: statusCode === 500 ? 'Unable to approve payout.' : error.message });
+  } finally {
+    await session.endSession();
+  }
+});
+
+app.post('/api/admin/payouts/:id/hold', requireAdmin, async (req, res) => {
+  const reason = String(req.body?.reason || '').trim();
+  if (!reason) return res.status(400).json({ ok: false, error: 'A hold reason is required.' });
+  const now = new Date().toISOString();
+  const result = await db.collection('agent_payouts').updateOne(
+    { id: req.params.id, status: 'Pending' },
+    { $set: { status: 'Held', holdReason: reason, heldBy: req.user.id, heldAt: now, updatedAt: now } },
+  );
+  if (!result.matchedCount) return res.status(404).json({ ok: false, error: 'Pending payout not found.' });
+  const payout = await db.collection('agent_payouts').findOne({ id: req.params.id });
+  await createNotification(payout.agentId, 'Payout held', `Your payout of GHS ${Number(payout.amount).toFixed(2)} is on hold: ${reason}`, 'refund');
+  res.json({ ok: true, payout });
+});
+
+app.get('/api/agent/payouts', requireAgent, async (req, res) => {
+  const payouts = await db.collection('agent_payouts')
+    .find({ agentId: req.user.id })
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .project({ _id: 0, createdBy: 0, heldBy: 0, approvedBy: 0 })
+    .toArray();
+  res.json({ ok: true, payouts });
+});
+
+app.get('/api/agent/withdrawals', requireAgent, async (req, res) => {
+  const withdrawals = await db.collection('agent_withdrawals')
+    .find({ agentId: req.user.id })
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .project({ _id: 0 })
+    .toArray();
+  res.json({ ok: true, withdrawals });
+});
+
+app.post('/api/agent/withdrawals', requireAgent, async (req, res) => {
+  const amount = Number(req.body?.amount);
+  const phone = String(req.body?.phone || '').trim();
+  const network = String(req.body?.network || 'MTN').trim().toUpperCase();
+  const bankCodes = { MTN: 'MTN', TELECEL: 'VOD', VOD: 'VOD', AIRTELTIGO: 'ATL', ATL: 'ATL' };
+  const bankCode = bankCodes[network];
+  if (!Number.isFinite(amount) || amount < 10 || amount > 5000) {
+    return res.status(400).json({ ok: false, error: 'Enter a withdrawal amount between GHS 10 and GHS 5,000.' });
+  }
+  if (!bankCode) return res.status(400).json({ ok: false, error: 'Choose a valid mobile money network.' });
+  const digits = phone.replace(/\D/g, '');
+  const accountNumber = digits.startsWith('233') ? digits : digits.startsWith('0') ? `233${digits.slice(1)}` : '';
+  if (accountNumber.length !== 12) return res.status(400).json({ ok: false, error: 'Enter a valid Ghana mobile money number.' });
+  if (!PAYSTACK_SECRET) return res.status(503).json({ ok: false, error: 'Paystack transfers are not configured.' });
+
+  const fee = 1;
+  const totalDebit = Number(amount.toFixed(2));
+  const receiveAmount = Number(Math.max(0, amount - fee).toFixed(2));
+  const balBefore = Number(req.user.walletBalance || 0);
+  if (totalDebit > balBefore) return res.status(400).json({ ok: false, error: 'Insufficient wallet balance.' });
+
+  const reference = `WDR-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
+  const now = new Date().toISOString();
+  const withdrawal = {
+    id: makeId('wdr'),
+    agentId: req.user.id,
+    amount: totalDebit,
+    fee,
+    receiveAmount,
+    phone: accountNumber,
+    network,
+    bankCode,
+    reference,
+    status: 'Processing',
+    balBefore,
+    balAfter: Number((balBefore - totalDebit).toFixed(2)),
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const debit = await db.collection('users').updateOne(
+    { id: req.user.id, walletBalance: { $gte: totalDebit } },
+    { $inc: { walletBalance: -totalDebit }, $set: { updatedAt: now } },
+  );
+  if (debit.modifiedCount !== 1) return res.status(409).json({ ok: false, error: 'Wallet balance changed. Please retry.' });
+
+  try {
+    await db.collection('agent_withdrawals').insertOne(withdrawal);
+    const recipientResponse = await fetch('https://api.paystack.co/transferrecipient', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${PAYSTACK_SECRET}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'mobile_money',
+        name: req.user.fullName || req.user.username || 'AllenDataHub Agent',
+        account_number: accountNumber,
+        bank_code: bankCode,
+        currency: 'GHS',
+      }),
+    });
+    const recipientData = await recipientResponse.json();
+    if (!recipientResponse.ok || !recipientData.status) {
+      throw new Error(recipientData.message || 'Unable to create Paystack transfer recipient.');
+    }
+    const transferResponse = await fetch('https://api.paystack.co/transfer', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${PAYSTACK_SECRET}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source: 'balance',
+        amount: Math.round(receiveAmount * 100),
+        recipient: recipientData.data.recipient_code,
+        reference,
+        reason: 'AllenDataHub agent payout',
+        currency: 'GHS',
+      }),
+    });
+    const transferData = await transferResponse.json();
+    if (!transferResponse.ok || !transferData.status) {
+      throw new Error(transferData.message || 'Paystack transfer failed.');
+    }
+    await db.collection('agent_withdrawals').updateOne(
+      { id: withdrawal.id },
+      { $set: { status: 'Processing', transferCode: transferData.data.transfer_code || '', paystackStatus: transferData.data.status || 'pending', updatedAt: new Date().toISOString() } },
+    );
+    return res.status(201).json({ ok: true, withdrawal: { ...withdrawal, status: 'Processing' } });
+  } catch (error) {
+    await db.collection('users').updateOne({ id: req.user.id }, { $inc: { walletBalance: totalDebit } });
+    await db.collection('agent_withdrawals').updateOne(
+      { id: withdrawal.id },
+      { $set: { status: 'Failed', reason: error instanceof Error ? error.message : 'Paystack transfer failed.', balAfter: balBefore, updatedAt: new Date().toISOString() } },
+    );
+    return res.status(502).json({ ok: false, error: error instanceof Error ? error.message : 'Paystack transfer failed.' });
+  }
+});
+
 app.post('/api/webhooks/paystack', async (req, res) => {
   const signature = String(req.headers['x-paystack-signature'] || '');
   const rawBody = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
@@ -3400,6 +3630,30 @@ app.post('/api/webhooks/paystack', async (req, res) => {
       reference,
     }));
     return res.status(401).json({ ok: false, error: 'Invalid webhook signature.' });
+  }
+
+  if (event.startsWith('transfer.') && reference) {
+    const withdrawal = await db.collection('agent_withdrawals').findOne({ reference });
+    if (!withdrawal) return res.json({ ok: true, ignored: true });
+    if (event === 'transfer.success') {
+      await db.collection('agent_withdrawals').updateOne(
+        { id: withdrawal.id, status: { $ne: 'Success' } },
+        { $set: { status: 'Success', paystackStatus: 'success', completedAt: new Date().toISOString(), updatedAt: new Date().toISOString() } },
+      );
+      await createNotification(withdrawal.agentId, 'Withdrawal completed', `GHS ${Number(withdrawal.receiveAmount).toFixed(2)} was sent to your mobile money account.`, 'deposit');
+      return res.json({ ok: true, withdrawal: 'success' });
+    }
+    if (event === 'transfer.failed' || event === 'transfer.reversed') {
+      const refund = await db.collection('agent_withdrawals').updateOne(
+        { id: withdrawal.id, status: { $nin: ['Failed', 'Success'] } },
+        { $set: { status: 'Failed', paystackStatus: 'failed', reason: event === 'transfer.reversed' ? 'Transfer reversed.' : 'Paystack transfer failed.', updatedAt: new Date().toISOString() } },
+      );
+      if (refund.modifiedCount === 1) {
+        await db.collection('users').updateOne({ id: withdrawal.agentId }, { $inc: { walletBalance: Number(withdrawal.amount) } });
+        await createNotification(withdrawal.agentId, 'Withdrawal returned', `GHS ${Number(withdrawal.amount).toFixed(2)} was returned to your wallet after the transfer failed.`, 'refund');
+      }
+      return res.json({ ok: true, withdrawal: 'failed' });
+    }
   }
 
   if (event !== 'charge.success') {

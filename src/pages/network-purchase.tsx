@@ -331,12 +331,15 @@ export function NetworkPurchasePage({ network }: { network: NetworkKey }) {
       }),
     });
 
+    const payload = await response.json().catch(() => null);
     if (!response.ok) {
-      const msg = await response.text();
-      throw new Error(msg || "Unable to save order.");
+      throw new Error(payload?.error || payload?.message || "Unable to save order.");
+    }
+    if (!payload) {
+      throw new Error("The server returned an invalid order response.");
     }
 
-    return response.json();
+    return payload;
   };
 
   const placeSingleOrder = async () => {

@@ -16,6 +16,7 @@ import {
   Radio,
   Shield,
   Store,
+  ArrowDownToLine,
 } from "lucide-react";
 import { useState } from "react";
 import { useAuth } from "@/lib/auth";
@@ -35,6 +36,7 @@ const mainLinks: NavLink[] = [
 ];
 
 const miniStoreLink: NavLink = { label: "Mini-store", href: "/dashboard/mini-store", icon: Store, iconClass: "text-teal-600", activeClass: "bg-teal-50 text-teal-700 border-l-teal-600" };
+const withdrawLink: NavLink = { label: "Withdraw", href: "/user/withdraw", icon: ArrowDownToLine, iconClass: "text-emerald-600", activeClass: "bg-emerald-50 text-emerald-700 border-l-emerald-600" };
 
 const networkLinks: NavLink[] = [
   { label: "MTN", href: "/user/mtn", icon: Grid3X3, iconClass: "text-amber-500", activeClass: "bg-amber-50 text-amber-800 border-l-amber-500" },
@@ -113,7 +115,7 @@ export function Sidebar({
   const [location] = useLocation();
   const isAdmin = user?.role === "admin";
   const isAgent = user?.role === "agent";
-  const visibleLinks = isAdmin ? adminLinks : [...mainLinks, ...(isAgent ? [miniStoreLink] : []), ...networkLinks, ...extraLinks, ...devLinks];
+  const visibleLinks = isAdmin ? adminLinks : [...mainLinks, ...(isAgent ? [miniStoreLink, withdrawLink] : []), ...networkLinks, ...extraLinks, ...devLinks];
   const historyOpenDefault = location.startsWith("/user/history");
   const [historyOpen, setHistoryOpen] = useState(historyOpenDefault);
 
@@ -171,7 +173,7 @@ export function Sidebar({
         ) : (
           <>
             <div className="space-y-0.5">
-              {[...mainLinks, ...(isAgent ? [miniStoreLink] : [])].map((item) => (
+              {[...mainLinks, ...(isAgent ? [miniStoreLink, withdrawLink] : [])].map((item) => (
                 <NavItem
                   key={item.href}
                   item={item}

@@ -38,6 +38,8 @@ import NotFound from "@/pages/not-found";
 import PaymentReturn from "@/pages/payment-return";
 import MiniStoreDashboard, { PublicMiniStore } from "@/pages/mini-store";
 import ForgotPassword, { ResetPassword } from "@/pages/password-reset";
+import WithdrawPage from "@/pages/withdraw";
+import CustomPaymentPage from "@/pages/payment";
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -135,6 +137,8 @@ function Router() {
       <Route path="/user/dashboard">{() => <Protected component={Dashboard} />}</Route>
       <Route path="/dashboard/mini-store">{() => <Protected component={MiniStoreDashboard} />}</Route>
       <Route path="/user/wallet">{() => <Protected component={Wallet} />}</Route>
+      <Route path="/user/withdraw">{() => <Protected component={WithdrawPage} />}</Route>
+      <Route path="/user/payment">{() => <Protected component={CustomPaymentPage} />}</Route>
       <Route path="/user/cart">{() => <Protected component={Cart} />}</Route>
       <Route path="/user/profile">{() => <Protected component={Profile} />}</Route>
 

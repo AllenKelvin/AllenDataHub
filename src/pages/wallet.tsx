@@ -27,6 +27,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useAuth } from "@/lib/auth";
 import { formatGHS, shortenId } from "@/lib/formatters";
 import { useToast } from "@/hooks/use-toast";
+import { useLocation } from "wouter";
 
 const ADMIN_FEE = 0.03;
 const MIN_TOPUP = 5;
@@ -56,12 +57,14 @@ const SPECIAL_PROGRAMS = [
 export default function WalletPage() {
   const { user, refreshUser } = useAuth();
   const { toast } = useToast();
+  const [, navigate] = useLocation();
   const [visible, setVisible] = useState(true);
   const [amount, setAmount] = useState("");
   const [mtnPhone, setMtnPhone] = useState("");
   const [isPaying, setIsPaying] = useState(false);
   const [filter, setFilter] = useState("all");
   const [selectedDeposit, setSelectedDeposit] = useState<string | null>(null);
+  const [payouts, setPayouts] = useState<any[]>([]);
 
   const balance = user?.walletBalance ?? 0;
   const change = 0;
@@ -105,6 +108,18 @@ export default function WalletPage() {
     };
 
     loadDeposits();
+    const loadPayouts = async () => {
+      if (user.role !== "agent") return;
+      try {
+        const apiBase = (import.meta.env.VITE_API_URL as string | undefined) || "http://127.0.0.1:4000";
+        const response = await fetch(`${apiBase}/api/agent/payouts`, { headers: { "x-user-id": user.id } });
+        const data = await response.json();
+        if (response.ok) setPayouts(Array.isArray(data.payouts) ? data.payouts : []);
+      } catch {
+        setPayouts([]);
+      }
+    };
+    void loadPayouts();
   }, [user]);
 
   const filteredDeposits = useMemo(() => {
@@ -138,36 +153,7 @@ export default function WalletPage() {
       return;
     }
 
-    setIsPaying(true);
-    try {
-      const apiBase = (import.meta.env.VITE_API_URL as string | undefined) || "http://127.0.0.1:4000";
-      const response = await fetch(`${apiBase}/api/payments/initialize`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-user-id": user.id,
-        },
-        body: JSON.stringify({ amount: parsedAmount }),
-      });
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok || !data?.ok) {
-        throw new Error(data?.error || "Unable to initialize Paystack payment.");
-      }
-
-      if (!data.authorizationUrl) {
-        throw new Error(data?.message || "Paystack did not return a checkout URL.");
-      }
-
-      window.location.assign(data.authorizationUrl);
-    } catch (error) {
-      toast({
-        title: "Payment initialization failed",
-        description: error instanceof Error ? error.message : "Unable to open Paystack.",
-        variant: "destructive",
-      });
-      setIsPaying(false);
-    }
+    navigate(`/user/payment?amount=${encodeURIComponent(parsedAmount.toFixed(2))}`);
   };
 
   const handleMtnMomo = async () => {
@@ -265,6 +251,28 @@ export default function WalletPage() {
               Recent activity: <span className="font-semibold">+{formatGHS(recentActivityAmount)} / {recentActivityCount} deposit{recentActivityCount === 1 ? "" : "s"}</span>
             </div>
           </div>
+
+          {user?.role === "agent" && (
+            <div className="rounded-2xl border border-slate-100 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
+              <h2 className="mb-3 text-lg font-semibold text-violet-700 dark:text-violet-300">Agent payouts</h2>
+              {payouts.length === 0 ? (
+                <p className="text-sm text-slate-500">No payouts assigned yet.</p>
+              ) : (
+                <div className="space-y-2">
+                  {payouts.slice(0, 6).map((payout) => (
+                    <div key={payout.id} className="flex items-start justify-between gap-3 rounded-xl border border-slate-100 px-3 py-2.5 dark:border-slate-700">
+                      <div>
+                        <p className="font-semibold text-slate-800 dark:text-slate-100">{formatGHS(payout.amount)}</p>
+                        <p className="text-xs text-slate-500">{payout.note || "Agent payout"}</p>
+                        {payout.status === "Held" && payout.holdReason && <p className="mt-1 text-xs text-rose-600">Hold reason: {payout.holdReason}</p>}
+                      </div>
+                      <Badge variant={payout.status === "Approved" ? "default" : payout.status === "Held" ? "destructive" : "secondary"}>{payout.status}</Badge>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="rounded-2xl border border-emerald-100 bg-white p-5 shadow-sm dark:border-slate-700 dark:bg-slate-900">
             <div className="mb-3 flex items-center gap-2">

@@ -48,6 +48,20 @@ export default function AdminPage() {
     agent?: { fullName?: string; username?: string; email?: string } | null;
     order?: { status?: string; network?: string; size?: string; recipient?: string } | null;
   }>>([]);
+  const [payouts, setPayouts] = useState<Array<{
+    id: string;
+    agentId: string;
+    amount: number;
+    status: string;
+    note?: string;
+    holdReason?: string;
+    createdAt: string;
+    approvedAt?: string;
+    heldAt?: string;
+    agent?: { fullName?: string; username?: string; email?: string; phone?: string } | null;
+  }>>([]);
+  const [payoutForm, setPayoutForm] = useState({ agentId: "", amount: "", note: "" });
+  const [processingPayout, setProcessingPayout] = useState<{ id: string; action: "approve" | "hold" } | null>(null);
   const [apiAccounts, setApiAccounts] = useState<Array<{
     id: string;
     fullName?: string;
@@ -81,7 +95,7 @@ export default function AdminPage() {
     const loadAdminData = async () => {
       if (!user?.id) return;
       try {
-        const [overviewData, requestsData, networkData, configData, ordersData, accountsData, productsData, withdrawalsData, commissionsData] = await Promise.all([
+        const [overviewData, requestsData, networkData, configData, ordersData, accountsData, productsData, withdrawalsData, commissionsData, payoutsData] = await Promise.all([
           apiFetch<{ summary?: typeof summary }>('/api/admin/overview', { userId: user.id }),
           apiFetch<{ requests?: Array<{ id: string; email?: string; requestType?: string; createdAt?: string; status?: string }> }>('/api/admin/requests', { userId: user.id }),
           apiFetch<{ settings?: Array<{ network: string; enabled?: boolean }> }>('/api/network-settings', { userId: user.id }),
@@ -91,6 +105,7 @@ export default function AdminPage() {
           apiFetch<{ products?: typeof apiProducts }>('/api/admin/api-products', { userId: user.id }),
           apiFetch<{ withdrawals?: typeof storeWithdrawals }>('/api/admin/store-withdrawals', { userId: user.id }),
           apiFetch<{ commissions?: typeof storeCommissions }>('/api/admin/store-commissions', { userId: user.id }),
+          apiFetch<{ payouts?: typeof payouts }>('/api/admin/payouts', { userId: user.id }),
         ]);
 
         setSummary(overviewData.summary || { users: 0, orders: 0, refunds: 0, notifications: 0, apiKeys: 0, products: 0, networkSettings: 0, disabledNetworks: [] });
@@ -108,6 +123,7 @@ export default function AdminPage() {
         setApiProducts(Array.isArray(productsData?.products) ? productsData.products : []);
         setStoreWithdrawals(Array.isArray(withdrawalsData?.withdrawals) ? withdrawalsData.withdrawals : []);
         setStoreCommissions(Array.isArray(commissionsData?.commissions) ? commissionsData.commissions : []);
+        setPayouts(Array.isArray(payoutsData?.payouts) ? payoutsData.payouts : []);
         if (!selectedApiAccountId && accountsData?.accounts?.[0]?.id) {
           setSelectedApiAccountId(accountsData.accounts[0].id);
         }
@@ -200,6 +216,49 @@ export default function AdminPage() {
       window.alert(error instanceof Error ? error.message : "Unable to update commission withdrawal.");
     } finally {
       setProcessingStoreWithdrawal(null);
+    }
+  };
+
+  const createPayout = async () => {
+    const amount = Number(payoutForm.amount);
+    if (!payoutForm.agentId || !Number.isFinite(amount) || amount <= 0) {
+      window.alert("Select an agent and enter a valid payout amount.");
+      return;
+    }
+    try {
+      await apiFetch("/api/admin/payouts", {
+        method: "POST",
+        userId: user.id,
+        body: JSON.stringify({ agentId: payoutForm.agentId, amount, note: payoutForm.note }),
+      });
+      setPayoutForm({ agentId: "", amount: "", note: "" });
+      const response = await apiFetch<{ payouts?: typeof payouts }>("/api/admin/payouts", { userId: user.id });
+      setPayouts(Array.isArray(response.payouts) ? response.payouts : []);
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Unable to create payout.");
+    }
+  };
+
+  const handlePayout = async (payoutId: string, action: "approve" | "hold") => {
+    if (!user?.id || processingPayout) return;
+    let reason = "";
+    if (action === "hold") {
+      reason = window.prompt("Enter a reason for holding this payout:", "")?.trim() || "";
+      if (!reason) return;
+    }
+    setProcessingPayout({ id: payoutId, action });
+    try {
+      await apiFetch(`/api/admin/payouts/${encodeURIComponent(payoutId)}/${action}`, {
+        method: "POST",
+        userId: user.id,
+        body: JSON.stringify(action === "hold" ? { reason } : {}),
+      });
+      const response = await apiFetch<{ payouts?: typeof payouts }>("/api/admin/payouts", { userId: user.id });
+      setPayouts(Array.isArray(response.payouts) ? response.payouts : []);
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Unable to update payout.");
+    } finally {
+      setProcessingPayout(null);
     }
   };
 
@@ -408,7 +467,7 @@ export default function AdminPage() {
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="users">Users</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="orders">Orders</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="commissions">Commissions</TabsTrigger>
-          <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="withdrawals">Transfers</TabsTrigger>
+          <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="withdrawals">Payouts</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="controls">Controls</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="api">API</TabsTrigger>
         </TabsList>
@@ -495,28 +554,55 @@ export default function AdminPage() {
         <TabsContent value="withdrawals" className="space-y-6">
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2"><Wallet className="h-5 w-5" /> Mini-store wallet transfer requests</CardTitle>
+              <CardTitle className="flex items-center gap-2"><DollarSign className="h-5 w-5" /> Create agent payout</CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-4 md:grid-cols-[1fr_180px_1fr_auto] md:items-end">
+              <div className="space-y-2">
+                <Label>Agent</Label>
+                <select
+                  value={payoutForm.agentId}
+                  onChange={(event) => setPayoutForm((current) => ({ ...current, agentId: event.target.value }))}
+                  className="h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="">Select an agent</option>
+                  {users.filter((entry) => entry.role === "agent").map((entry) => (
+                    <option key={entry.id} value={entry.id}>{entry.fullName || entry.email}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-2">
+                <Label>Amount (GHS)</Label>
+                <Input type="number" min="0.01" step="0.01" value={payoutForm.amount} onChange={(event) => setPayoutForm((current) => ({ ...current, amount: event.target.value }))} />
+              </div>
+              <div className="space-y-2">
+                <Label>Note</Label>
+                <Input value={payoutForm.note} onChange={(event) => setPayoutForm((current) => ({ ...current, note: event.target.value }))} placeholder="Commission payout" />
+              </div>
+              <Button onClick={() => void createPayout()}><DollarSign className="mr-2 h-4 w-4" />Create payout</Button>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2"><Wallet className="h-5 w-5" /> Agent payouts</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
-              {storeWithdrawals.length === 0 ? <p className="text-sm text-slate-500">No mini-store transfer requests.</p> : (
+              {payouts.length === 0 ? <p className="text-sm text-slate-500">No agent payouts.</p> : (
                 <div className="overflow-auto rounded-xl border border-slate-200">
                   <table className="min-w-full text-left text-sm">
-                    <thead className="bg-slate-50 text-slate-600"><tr><th className="px-3 py-2">Agent</th><th className="px-3 py-2">Requested amount</th><th className="px-3 py-2">Requested at</th><th className="px-3 py-2">Approved amount</th><th className="px-3 py-2">Approved at</th><th className="px-3 py-2">Wallet balance after</th><th className="px-3 py-2">Status</th><th className="px-3 py-2 text-right">Actions</th></tr></thead>
-                    <tbody>{storeWithdrawals.map((entry) => <tr key={entry.id} className="border-t border-slate-200">
+                    <thead className="bg-slate-50 text-slate-600"><tr><th className="px-3 py-2">Agent</th><th className="px-3 py-2">Amount</th><th className="px-3 py-2">Note</th><th className="px-3 py-2">Created</th><th className="px-3 py-2">Status / reason</th><th className="px-3 py-2 text-right">Actions</th></tr></thead>
+                    <tbody>{payouts.map((entry) => <tr key={entry.id} className="border-t border-slate-200">
                       <td className="px-3 py-2">{entry.agent?.fullName || entry.agent?.username || entry.agent?.email || "Agent"}</td>
                       <td className="px-3 py-2">{formatGHS(entry.amount)}</td>
+                      <td className="px-3 py-2">{entry.note || "-"}</td>
                       <td className="whitespace-nowrap px-3 py-2 text-slate-500">{new Date(entry.createdAt).toLocaleString()}</td>
-                      <td className="px-3 py-2 font-semibold">{entry.approvedAmount != null ? formatGHS(entry.approvedAmount) : "-"}</td>
-                      <td className="whitespace-nowrap px-3 py-2 text-slate-500">{entry.approvedAt ? new Date(entry.approvedAt).toLocaleString() : "-"}</td>
-                      <td className="px-3 py-2">{entry.walletBalanceAfter != null ? formatGHS(entry.walletBalanceAfter) : "-"}</td>
-                      <td className="px-3 py-2"><Badge variant={entry.status === "Approved" ? "default" : "secondary"}>{entry.status}</Badge></td>
+                      <td className="px-3 py-2"><Badge variant={entry.status === "Approved" ? "default" : entry.status === "Held" ? "destructive" : "secondary"}>{entry.status}</Badge>{entry.holdReason && <p className="mt-1 max-w-xs text-xs text-rose-600">{entry.holdReason}</p>}</td>
                       <td className="space-x-2 px-3 py-2 text-right">
                         {entry.status === "Pending" && <>
-                          <Button size="sm" disabled={processingStoreWithdrawal !== null} onClick={() => void handleStoreWithdrawal(entry.id, "approve")}>
-                            {processingStoreWithdrawal?.id === entry.id && processingStoreWithdrawal.action === "approve" ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Approving...</> : "Approve transfer"}
+                          <Button size="sm" disabled={processingPayout !== null} onClick={() => void handlePayout(entry.id, "approve")}>
+                            {processingPayout?.id === entry.id && processingPayout.action === "approve" ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Approving...</> : "Approve"}
                           </Button>
-                          <Button size="sm" variant="outline" disabled={processingStoreWithdrawal !== null} onClick={() => void handleStoreWithdrawal(entry.id, "reject")}>
-                            {processingStoreWithdrawal?.id === entry.id && processingStoreWithdrawal.action === "reject" ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Rejecting...</> : "Reject"}
+                          <Button size="sm" variant="outline" disabled={processingPayout !== null} onClick={() => void handlePayout(entry.id, "hold")}>
+                            {processingPayout?.id === entry.id && processingPayout.action === "hold" ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Holding...</> : "Hold"}
                           </Button>
                         </>}
                       </td>
