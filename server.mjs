@@ -1463,7 +1463,7 @@ async function createNotification(userId, title, message, type = 'info', { sendS
     createdAt: new Date().toISOString(),
   });
 
-  const smsNotificationTypes = new Set(['deposit', 'refund', 'referral']);
+  const smsNotificationTypes = new Set(['deposit']);
   if (sendSms && smsNotificationTypes.has(type)) {
     await sendNotificationSms(userId, `${title}: ${message}`, { type });
   }
@@ -1510,84 +1510,6 @@ async function sendNotificationSms(userId, message, context = {}) {
     tag: 'ARKESEL_NOTIFICATION_SMS_SENT',
     userId,
     ...context,
-  }));
-}
-
-async function sendOrderCompletedSms(order) {
-  if (!order?.id || !order?.userId) return;
-  const isMiniStoreOrder = order.source === 'mini-store';
-
-  if (!ARKESEL_API_KEY || !ARKESEL_SENDER_ID) {
-    console.error(JSON.stringify({
-      tag: 'ARKESEL_ORDER_COMPLETED_SMS_SKIPPED',
-      orderId: order.id,
-      userId: order.userId,
-      reason: 'sms_configuration_missing',
-      hasApiKey: Boolean(ARKESEL_API_KEY),
-      hasSenderId: Boolean(ARKESEL_SENDER_ID),
-    }));
-    return;
-  }
-
-  const user = await getUserById(order.userId);
-  if (!user?.phoneVerified || !user.phone) {
-    console.warn(JSON.stringify({
-      tag: 'ARKESEL_ORDER_COMPLETED_SMS_SKIPPED',
-      orderId: order.id,
-      userId: order.userId,
-      reason: !user ? 'user_not_found' : !user.phoneVerified ? 'phone_not_verified' : 'phone_missing',
-    }));
-    return;
-  }
-
-  if (isMiniStoreOrder && !order.recipient) {
-    console.warn(JSON.stringify({
-      tag: 'ARKESEL_ORDER_COMPLETED_SMS_SKIPPED',
-      orderId: order.id,
-      userId: order.userId,
-      reason: 'recipient_phone_missing',
-    }));
-    return;
-  }
-
-  const claim = await db.collection('orders').updateOne(
-    { id: order.id, completionSmsSentAt: { $exists: false }, completionSmsSending: { $ne: true } },
-    { $set: { completionSmsSending: true } },
-  );
-  if (claim.modifiedCount === 0) return;
-
-  const orderDescription = [order.size, order.network, order.recipient].filter(Boolean).join(' ');
-  const message = isMiniStoreOrder
-    ? `Order ${order.recipient} completed. Thanks for purchasing with AllenDataHub.`
-    : `Your order${orderDescription ? ` (${orderDescription})` : ''} has been completed. Thank you for choosing AllenDataHub.`;
-  const smsResult = await sendArkeselSms({
-    to: user.phone,
-    message: message.slice(0, ARKESEL_SMS_MAX_LENGTH_CHARS),
-  });
-
-  if (!smsResult.ok) {
-    await db.collection('orders').updateOne(
-      { id: order.id, completionSmsSending: true },
-      { $unset: { completionSmsSending: '' } },
-    );
-    console.error(JSON.stringify({
-      tag: 'ARKESEL_ORDER_COMPLETED_SMS_FAILED',
-      orderId: order.id,
-      userId: order.userId,
-      error: smsResult.error,
-      detail: smsResult.detail || null,
-    }));
-    return;
-  }
-
-  await db.collection('orders').updateOne(
-    { id: order.id, completionSmsSending: true },
-    { $set: { completionSmsSentAt: new Date().toISOString() }, $unset: { completionSmsSending: '' } },
-  );
-  console.log(JSON.stringify({
-    tag: 'ARKESEL_ORDER_COMPLETED_SMS_SENT',
-    orderId: order.id,
-    userId: order.userId,
   }));
 }
 
@@ -3962,10 +3884,6 @@ app.post('/api/webhooks/paystack', async (req, res) => {
 
     const orderCompleted = ['delivered', 'success', 'successful', 'completed', 'resolved'].includes(String(hubnetResult.status || '').toLowerCase());
     await db.collection('orders').updateOne({ id: order.id }, { $set: { status: orderCompleted ? 'Completed' : 'Pending', fulfillmentStatus: orderCompleted ? 'completed' : 'submitted', vendorOrderId: hubnetResult.transactionId, vendorReference: hubnetResult.reference, vendorStatus: hubnetResult.status, vendorResponse: hubnetResult.raw, updatedAt: new Date().toISOString() } });
-    if (orderCompleted) {
-      const completedOrder = await db.collection('orders').findOne({ id: order.id });
-      if (completedOrder) await sendOrderCompletedSms(completedOrder);
-    }
     return res.json({ ok: true, forwarded: true, storeOrder: true });
   }
 
@@ -4735,12 +4653,6 @@ app.post('/api/webhooks/hubnet', async (req, res) => {
       };
       await db.collection('orders').updateOne({ $or: identifiers }, update, { upsert: false });
 
-      if (nextStatus === 'Completed') {
-        const updatedOrder = await db.collection('orders').findOne({ $or: identifiers });
-        if (updatedOrder) {
-          await sendOrderCompletedSms(updatedOrder);
-        }
-      }
     }
   }
 
