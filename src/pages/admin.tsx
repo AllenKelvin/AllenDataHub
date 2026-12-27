@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, DollarSign, KeyRound, Loader2, Shield, Users, Wallet } from "lucide-react";
+import { AlertTriangle, DollarSign, KeyRound, Loader2, MessageSquare, Shield, Users, Wallet } from "lucide-react";
 import { apiFetch, getApiBase } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { formatGHS, shortenId } from "@/lib/formatters";
@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 
 function matchesWalletSearch(entry: Pick<User, "fullName" | "email" | "phone" | "whatsapp" | "momo" | "role">, query: string) {
   const searchable = [entry.fullName, entry.email, entry.phone, entry.whatsapp, entry.momo, entry.role]
@@ -92,6 +93,11 @@ export default function AdminPage() {
   const [priceForm, setPriceForm] = useState({ userPrice: "4", agentPrice: "3.5", network: "MTN", label: "1GB" });
   const [apiSettings, setApiSettings] = useState({ enabled: true, note: "API access active" });
   const [summary, setSummary] = useState({ users: 0, orders: 0, refunds: 0, notifications: 0, apiKeys: 0, products: 0, networkSettings: 0, disabledNetworks: [] as string[] });
+  const [smsMessage, setSmsMessage] = useState("");
+  const [smsRecipientCount, setSmsRecipientCount] = useState(0);
+  const [smsConfigured, setSmsConfigured] = useState(false);
+  const [sendingSms, setSendingSms] = useState(false);
+  const [smsResult, setSmsResult] = useState<{ sent: number; failed: number; recipientCount: number } | null>(null);
 
   useEffect(() => {
     const loadAdminData = async () => {
@@ -101,7 +107,7 @@ export default function AdminPage() {
           apiFetch<{ summary?: typeof summary }>('/api/admin/overview', { userId: user.id }),
           apiFetch<{ requests?: Array<{ id: string; email?: string; requestType?: string; createdAt?: string; status?: string }> }>('/api/admin/requests', { userId: user.id }),
           apiFetch<{ settings?: Array<{ network: string; enabled?: boolean }> }>('/api/network-settings', { userId: user.id }),
-          apiFetch<{ config?: { enabled?: boolean; note?: string } }>('/api/admin/api-config', { userId: user.id }),
+          apiFetch<{ config?: { enabled?: boolean; note?: string; minDeposit?: number; minWithdrawal?: number } }>('/api/admin/api-config', { userId: user.id }),
           apiFetch<{ orders?: Array<{ id: string; userId?: string; username?: string; recipient: string; network: string; size: string; amount: number; status: string; date?: string; createdAt?: string; source?: string; balBefore?: number; balAfter?: number }> }>('/api/orders', { userId: user.id }),
           apiFetch<{ accounts?: typeof apiAccounts }>('/api/admin/api-accounts', { userId: user.id }),
           apiFetch<{ products?: typeof apiProducts }>('/api/admin/api-products', { userId: user.id }),
@@ -149,6 +155,19 @@ export default function AdminPage() {
     };
     void loadAdminData();
   }, [selectedApiAccountId, user?.id]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    void apiFetch<{ recipientCount?: number; configured?: boolean }>("/api/admin/sms/recipients", { userId: user.id })
+      .then((data) => {
+        setSmsRecipientCount(Number(data.recipientCount || 0));
+        setSmsConfigured(data.configured === true);
+      })
+      .catch(() => {
+        setSmsRecipientCount(0);
+        setSmsConfigured(false);
+      });
+  }, [user?.id]);
 
   const referralSummary = useMemo(() => {
     return users.map((entry) => ({
@@ -300,6 +319,35 @@ export default function AdminPage() {
       window.alert("Payment limits updated.");
     } catch (error) {
       window.alert(error instanceof Error ? error.message : "Unable to update payment limits.");
+    }
+  };
+
+  const sendSmsBroadcast = async () => {
+    const message = smsMessage.trim();
+    if (!message) {
+      window.alert("Enter an SMS message.");
+      return;
+    }
+    if (message.length > 306) {
+      window.alert("SMS message cannot exceed 306 characters.");
+      return;
+    }
+    if (!window.confirm(`Send this SMS to ${smsRecipientCount} database phone number(s)?`)) return;
+    setSendingSms(true);
+    setSmsResult(null);
+    try {
+      const result = await apiFetch<{ sent: number; failed: number; recipientCount: number }>("/api/admin/sms/broadcast", {
+        method: "POST",
+        userId: user.id,
+        body: JSON.stringify({ message }),
+      });
+      setSmsResult(result);
+      setSmsMessage("");
+      window.alert(`SMS campaign complete: ${result.sent} sent, ${result.failed} failed.`);
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Unable to send SMS campaign.");
+    } finally {
+      setSendingSms(false);
     }
   };
 
@@ -503,13 +551,14 @@ export default function AdminPage() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-xl p-1 sm:grid-cols-4 lg:grid-cols-7">
+        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-xl p-1 sm:grid-cols-4 lg:grid-cols-8">
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="overview">Overview</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="users">Users</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="orders">Orders</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="commissions">Commissions</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="withdrawals">Payouts</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="controls">Controls</TabsTrigger>
+          <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="sms">SMS</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="api">API</TabsTrigger>
         </TabsList>
 
@@ -892,6 +941,54 @@ export default function AdminPage() {
                   </Button>
                 </div>
               ))}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="sms" className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2"><MessageSquare className="h-5 w-5" /> Broadcast SMS</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="rounded-xl border p-4">
+                  <p className="text-xs text-slate-500">Unique recipients</p>
+                  <p className="mt-1 text-2xl font-bold">{smsRecipientCount}</p>
+                </div>
+                <div className="rounded-xl border p-4 sm:col-span-2">
+                  <p className="text-xs text-slate-500">SMS provider</p>
+                  <p className={`mt-1 font-semibold ${smsConfigured ? "text-emerald-600" : "text-amber-600"}`}>
+                    {smsConfigured ? "Arkesel configured" : "Arkesel not configured"}
+                  </p>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="sms-message">Message</Label>
+                  <span className="text-xs text-slate-500">{smsMessage.length}/306</span>
+                </div>
+                <Textarea
+                  id="sms-message"
+                  value={smsMessage}
+                  onChange={(event) => setSmsMessage(event.target.value)}
+                  maxLength={306}
+                  placeholder="Type the SMS message to send to every database number..."
+                  className="min-h-32"
+                />
+              </div>
+              {smsResult && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+                  Last campaign: {smsResult.sent} sent, {smsResult.failed} failed, {smsResult.recipientCount} recipients.
+                </div>
+              )}
+              <Button
+                className="w-full sm:w-auto"
+                disabled={sendingSms || !smsConfigured || smsRecipientCount === 0}
+                onClick={() => void sendSmsBroadcast()}
+              >
+                {sendingSms ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Sending SMS...</> : <><MessageSquare className="mr-2 h-4 w-4" />Send to all numbers</>}
+              </Button>
             </CardContent>
           </Card>
         </TabsContent>

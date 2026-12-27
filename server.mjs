@@ -151,10 +151,6 @@ function normalizeArkeselPhone(value) {
 }
 
 async function sendArkeselSms({ to, message }) {
-  if (!/^Your AllenDataHub verification code is \d{6}\. It expires in 15 minutes\.$/.test(String(message || ''))) {
-    console.info(JSON.stringify({ tag: 'ARKESEL_NON_VERIFICATION_SMS_BLOCKED' }));
-    return { ok: false, error: 'Only verification codes may be sent by SMS.' };
-  }
   if (!ARKESEL_API_KEY) return { ok: false, error: 'ARKESEL_API_KEY is not configured.' };
   if (!ARKESEL_SENDER_ID) return { ok: false, error: 'ARKESEL_SENDER_ID is not configured.' };
   const phoneNumber = normalizeArkeselPhone(to);
@@ -4554,6 +4550,82 @@ app.put('/api/admin/api-config', requireAdmin, async (req, res) => {
   );
   const config = await db.collection('api_config').findOne({}) || DEFAULT_API_CONFIG;
   res.json({ ok: true, config });
+});
+
+app.get('/api/admin/sms/recipients', requireAdmin, async (_req, res) => {
+  const users = await db.collection('users').find({}, {
+    projection: { phone: 1, phoneNumber: 1, mobile: 1, whatsapp: 1, momo: 1 },
+  }).toArray();
+  const recipients = new Set();
+  for (const user of users) {
+    for (const value of [user.phone, user.phoneNumber, user.mobile, user.whatsapp, user.momo]) {
+      const phone = normalizeArkeselPhone(value);
+      if (phone) recipients.add(phone);
+    }
+  }
+
+  res.json({
+    ok: true,
+    recipientCount: recipients.size,
+    configured: Boolean(ARKESEL_API_KEY && ARKESEL_SENDER_ID),
+  });
+});
+
+app.post('/api/admin/sms/broadcast', requireAdmin, async (req, res) => {
+  const message = String(req.body?.message || '').trim();
+  if (!message) return res.status(400).json({ ok: false, error: 'SMS message is required.' });
+  if (message.length > ARKESEL_SMS_MAX_LENGTH_CHARS) {
+    return res.status(400).json({ ok: false, error: `SMS message cannot exceed ${ARKESEL_SMS_MAX_LENGTH_CHARS} characters.` });
+  }
+  if (!ARKESEL_API_KEY || !ARKESEL_SENDER_ID) {
+    return res.status(503).json({ ok: false, error: 'SMS is not configured. Set ARKESEL_API_KEY and ARKESEL_SENDER_ID.' });
+  }
+
+  const users = await db.collection('users').find({}, {
+    projection: { phone: 1, phoneNumber: 1, mobile: 1, whatsapp: 1, momo: 1 },
+  }).toArray();
+  const recipientSet = new Set();
+  for (const user of users) {
+    for (const value of [user.phone, user.phoneNumber, user.mobile, user.whatsapp, user.momo]) {
+      const phone = normalizeArkeselPhone(value);
+      if (phone) recipientSet.add(phone);
+    }
+  }
+  const recipients = Array.from(recipientSet);
+  if (recipients.length === 0) {
+    return res.status(400).json({ ok: false, error: 'No valid phone numbers were found in the database.' });
+  }
+
+  const campaignId = makeId('sms');
+  const sentAt = new Date().toISOString();
+  const results = [];
+  for (const phone of recipients) {
+    const result = await sendArkeselSms({ to: phone, message });
+    results.push({ phone, ok: result.ok, error: result.ok ? undefined : result.error });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+
+  const sent = results.filter((entry) => entry.ok).length;
+  const failed = results.length - sent;
+  await db.collection('sms_campaigns').insertOne({
+    id: campaignId,
+    message,
+    recipientCount: recipients.length,
+    sent,
+    failed,
+    sentAt,
+    createdBy: req.user.id,
+    createdByName: req.user.fullName || '',
+  });
+
+  res.json({
+    ok: true,
+    campaignId,
+    recipientCount: recipients.length,
+    sent,
+    failed,
+    results,
+  });
 });
 
 app.post('/api/admin/wallet', requireAdmin, async (req, res) => {
