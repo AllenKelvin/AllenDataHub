@@ -9,6 +9,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 
@@ -98,8 +105,8 @@ export default function AdminPage() {
   const [smsConfigured, setSmsConfigured] = useState(false);
   const [sendingSms, setSendingSms] = useState(false);
   const [smsResult, setSmsResult] = useState<{ sent: number; failed: number; recipientCount: number } | null>(null);
-  const [giveawayCodes, setGiveawayCodes] = useState<Array<{ id: string; code: string; gb: number; enabled: boolean; maxUses: number; uses: number; expiresAt?: string | null; createdAt?: string }>>([]);
-  const [giveawayForm, setGiveawayForm] = useState({ code: "", gb: "5", maxUses: "1", expiresAt: "", enabled: true });
+  const [giveawayCodes, setGiveawayCodes] = useState<Array<{ id: string; code: string; gb: number; network?: string; enabled: boolean; maxUses: number; uses: number; expiresAt?: string | null; createdAt?: string }>>([]);
+  const [giveawayForm, setGiveawayForm] = useState({ code: "", gb: "5", network: "MTN", maxUses: "1", expiresAt: "", enabled: true });
   const [creatingGiveaway, setCreatingGiveaway] = useState(false);
   const [togglingGiveaway, setTogglingGiveaway] = useState<string | null>(null);
 
@@ -231,6 +238,7 @@ export default function AdminPage() {
         body: JSON.stringify({
           code: giveawayForm.code,
           gb: Number(giveawayForm.gb),
+          network: giveawayForm.network,
           maxUses: Number(giveawayForm.maxUses),
           expiresAt: giveawayForm.expiresAt,
           enabled: giveawayForm.enabled,
@@ -239,7 +247,7 @@ export default function AdminPage() {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload?.error || "Unable to create giveaway code.");
       setGiveawayCodes((current) => [payload.code, ...current]);
-      setGiveawayForm({ code: "", gb: "5", maxUses: "1", expiresAt: "", enabled: true });
+      setGiveawayForm({ code: "", gb: "5", network: "MTN", maxUses: "1", expiresAt: "", enabled: true });
       window.alert(`Giveaway code created: ${payload.code.code}`);
     } catch (error) {
       window.alert(error instanceof Error ? error.message : "Unable to create giveaway code.");
@@ -1003,7 +1011,7 @@ export default function AdminPage() {
             <CardHeader>
               <CardTitle className="flex items-center gap-2"><Gift className="h-5 w-5" /> Create giveaway code</CardTitle>
             </CardHeader>
-            <CardContent className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
+            <CardContent className="grid gap-4 md:grid-cols-2 xl:grid-cols-6">
               <div className="space-y-2">
                 <Label>Code (optional)</Label>
                 <Input value={giveawayForm.code} onChange={(event) => setGiveawayForm((current) => ({ ...current, code: event.target.value.toUpperCase() }))} placeholder="Leave blank to generate" />
@@ -1011,6 +1019,17 @@ export default function AdminPage() {
               <div className="space-y-2">
                 <Label>GB amount</Label>
                 <Input type="number" min="0.1" step="0.1" value={giveawayForm.gb} onChange={(event) => setGiveawayForm((current) => ({ ...current, gb: event.target.value }))} />
+              </div>
+              <div className="space-y-2">
+                <Label>Network</Label>
+                <Select value={giveawayForm.network} onValueChange={(network) => setGiveawayForm((current) => ({ ...current, network }))}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="MTN">MTN</SelectItem>
+                    <SelectItem value="AirtelTigo">AirtelTigo</SelectItem>
+                    <SelectItem value="Telecel">Telecel</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div className="space-y-2">
                 <Label>Maximum uses</Label>
@@ -1038,7 +1057,7 @@ export default function AdminPage() {
                     <div key={entry.id} className="flex flex-col gap-3 rounded-xl border p-4 md:flex-row md:items-center md:justify-between">
                       <div>
                         <p className="font-mono font-semibold text-violet-700">{entry.code}</p>
-                        <p className="mt-1 text-sm text-slate-500">{entry.gb}GB · {entry.uses}/{entry.maxUses} uses · {entry.expiresAt ? `Expires ${new Date(entry.expiresAt).toLocaleString()}` : "No expiry"}</p>
+                        <p className="mt-1 text-sm text-slate-500">{entry.gb}GB · {entry.network || "ALL"} · {entry.uses}/{entry.maxUses} uses · {entry.expiresAt ? `Expires ${new Date(entry.expiresAt).toLocaleString()}` : "No expiry"}</p>
                       </div>
                       <Button
                         variant={entry.enabled ? "outline" : "destructive"}

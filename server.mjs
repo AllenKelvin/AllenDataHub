@@ -342,27 +342,30 @@ function normalizeHubnetNetwork(network) {
   return String(network || '').trim();
 }
 
+function normalizeGiveawayCode(value) {
+  return String(value || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+}
+
+function generateGiveawayCode() {
+  return `GIVE-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+}
+
+function parseGbSize(value) {
+  const match = String(value || '').trim().match(/^(\d+(?:\.\d+)?)\s*GB$/i);
+  return match ? Number(match[1]) : null;
+}
+
+function findExactGbCartItem(items, gb, network = 'ALL') {
+  return items.find((item) =>
+    parseGbSize(item?.size) === gb
+    && (network === 'ALL' || String(item?.network || '') === network)
+  ) || null;
+}
+
 function makeId(prefix) {
   const randomPart = crypto.randomBytes(10).toString('hex');
   if (prefix === 'ord') {
     return `${prefix}_${Date.now().toString(36).slice(-6)}_${randomPart}`;
-  }
-
-  function normalizeGiveawayCode(value) {
-    return String(value || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
-  }
-
-  function generateGiveawayCode() {
-    return `GIVE-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-  }
-
-  function parseGbSize(value) {
-    const match = String(value || '').trim().match(/^(\d+(?:\.\d+)?)\s*GB$/i);
-    return match ? Number(match[1]) : null;
-  }
-
-  function findExactGbCartItem(items, gb) {
-    return items.find((item) => parseGbSize(item?.size) === gb) || null;
   }
   return `${prefix}_${Date.now()}_${randomPart}`;
 }
@@ -2778,9 +2781,10 @@ app.post('/api/giveaway-codes/validate', requireUser, async (req, res) => {
   if (Number(giveawayCode.uses || 0) >= Number(giveawayCode.maxUses || 1)) {
     return res.status(400).json({ ok: false, error: 'This giveaway code has no remaining uses.' });
   }
-  const matchingItem = findExactGbCartItem(items, Number(giveawayCode.gb));
+  const codeNetwork = String(giveawayCode.network || 'ALL');
+  const matchingItem = findExactGbCartItem(items, Number(giveawayCode.gb), codeNetwork);
   if (!matchingItem) {
-    return res.status(400).json({ ok: false, error: `Add an exact ${Number(giveawayCode.gb)}GB cart item to use this code.` });
+    return res.status(400).json({ ok: false, error: `Add an exact ${Number(giveawayCode.gb)}GB ${codeNetwork === 'ALL' ? '' : `${codeNetwork} `}cart item to use this code.` });
   }
   return res.json({
     ok: true,
@@ -2800,10 +2804,11 @@ app.post('/api/admin/giveaway-codes', requireAdmin, async (req, res) => {
   const submittedCode = normalizeGiveawayCode(req.body?.code);
   const code = submittedCode || generateGiveawayCode();
   const gb = Number(req.body?.gb);
+  const network = String(req.body?.network || '').trim();
   const maxUses = Math.max(1, Math.floor(Number(req.body?.maxUses || 1)));
   const expiresAt = String(req.body?.expiresAt || '').trim();
-  if (!code || !Number.isFinite(gb) || gb <= 0) {
-    return res.status(400).json({ ok: false, error: 'A code and a valid GB amount are required.' });
+  if (!code || !Number.isFinite(gb) || gb <= 0 || !['MTN', 'AirtelTigo', 'Telecel'].includes(network)) {
+    return res.status(400).json({ ok: false, error: 'A code, valid GB amount, and network are required.' });
   }
   if (expiresAt && !Number.isFinite(new Date(expiresAt).getTime())) {
     return res.status(400).json({ ok: false, error: 'The expiry date is invalid.' });
@@ -2815,6 +2820,7 @@ app.post('/api/admin/giveaway-codes', requireAdmin, async (req, res) => {
     id: makeId('gvc'),
     code,
     gb,
+    network,
     enabled: req.body?.enabled !== false,
     maxUses,
     uses: 0,
@@ -2866,9 +2872,10 @@ app.post('/api/cart/checkout', requireUser, async (req, res) => {
     if (Number(giveawayCode.uses || 0) >= Number(giveawayCode.maxUses || 1)) {
       return res.status(400).json({ ok: false, error: 'This giveaway code has no remaining uses.' });
     }
-    giveawayItem = findExactGbCartItem(items, Number(giveawayCode.gb));
+    const codeNetwork = String(giveawayCode.network || 'ALL');
+    giveawayItem = findExactGbCartItem(items, Number(giveawayCode.gb), codeNetwork);
     if (!giveawayItem) {
-      return res.status(400).json({ ok: false, error: `Add an exact ${Number(giveawayCode.gb)}GB cart item to use this code.` });
+      return res.status(400).json({ ok: false, error: `Add an exact ${Number(giveawayCode.gb)}GB ${codeNetwork === 'ALL' ? '' : `${codeNetwork} `}cart item to use this code.` });
     }
   }
 
