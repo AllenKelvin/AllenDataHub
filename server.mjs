@@ -347,6 +347,23 @@ function makeId(prefix) {
   if (prefix === 'ord') {
     return `${prefix}_${Date.now().toString(36).slice(-6)}_${randomPart}`;
   }
+
+  function normalizeGiveawayCode(value) {
+    return String(value || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  }
+
+  function generateGiveawayCode() {
+    return `GIVE-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  }
+
+  function parseGbSize(value) {
+    const match = String(value || '').trim().match(/^(\d+(?:\.\d+)?)\s*GB$/i);
+    return match ? Number(match[1]) : null;
+  }
+
+  function findExactGbCartItem(items, gb) {
+    return items.find((item) => parseGbSize(item?.size) === gb) || null;
+  }
   return `${prefix}_${Date.now()}_${randomPart}`;
 }
 
@@ -783,6 +800,8 @@ async function ensureSeedData() {
     'store_withdrawals',
     'agent_payouts',
     'agent_withdrawals',
+    'giveaway_codes',
+    'giveaway_redemptions',
   ];
 
   for (const collectionName of requiredCollections) {
@@ -803,6 +822,10 @@ async function ensureSeedData() {
   await db.collection('agent_payouts').createIndex({ agentId: 1, createdAt: -1 });
   await db.collection('agent_withdrawals').createIndex({ id: 1 }, { unique: true });
   await db.collection('agent_withdrawals').createIndex({ reference: 1 }, { unique: true });
+  await db.collection('giveaway_codes').createIndex({ code: 1 }, { unique: true });
+  await db.collection('giveaway_codes').createIndex({ enabled: 1, expiresAt: 1 });
+  await db.collection('giveaway_redemptions').createIndex({ codeId: 1, usedAt: -1 });
+  await db.collection('giveaway_redemptions').createIndex({ userId: 1, usedAt: -1 });
 
   // TODO: Enable merge after network connectivity is restored
   // await mergeLegacyCollections();
@@ -2741,6 +2764,80 @@ app.post('/api/orders/place', requireUser, async (req, res) => {
   return createSingleOrder(req, res);
 });
 
+app.post('/api/giveaway-codes/validate', requireUser, async (req, res) => {
+  const code = normalizeGiveawayCode(req.body?.code);
+  const items = Array.isArray(req.body?.items) ? req.body.items : [];
+  if (!code) return res.status(400).json({ ok: false, error: 'Enter a giveaway code.' });
+  const giveawayCode = await db.collection('giveaway_codes').findOne({ code });
+  if (!giveawayCode || giveawayCode.enabled !== true) {
+    return res.status(400).json({ ok: false, error: 'This giveaway code is disabled or does not exist.' });
+  }
+  if (giveawayCode.expiresAt && new Date(giveawayCode.expiresAt).getTime() <= Date.now()) {
+    return res.status(400).json({ ok: false, error: 'This giveaway code has expired.' });
+  }
+  if (Number(giveawayCode.uses || 0) >= Number(giveawayCode.maxUses || 1)) {
+    return res.status(400).json({ ok: false, error: 'This giveaway code has no remaining uses.' });
+  }
+  const matchingItem = findExactGbCartItem(items, Number(giveawayCode.gb));
+  if (!matchingItem) {
+    return res.status(400).json({ ok: false, error: `Add an exact ${Number(giveawayCode.gb)}GB cart item to use this code.` });
+  }
+  return res.json({
+    ok: true,
+    code: giveawayCode.code,
+    gb: Number(giveawayCode.gb),
+    matchingItemId: matchingItem.id,
+    matchingPackageName: matchingItem.packageName || matchingItem.size,
+  });
+});
+
+app.get('/api/admin/giveaway-codes', requireAdmin, async (_req, res) => {
+  const codes = await db.collection('giveaway_codes').find({}).sort({ createdAt: -1 }).toArray();
+  return res.json({ ok: true, codes });
+});
+
+app.post('/api/admin/giveaway-codes', requireAdmin, async (req, res) => {
+  const submittedCode = normalizeGiveawayCode(req.body?.code);
+  const code = submittedCode || generateGiveawayCode();
+  const gb = Number(req.body?.gb);
+  const maxUses = Math.max(1, Math.floor(Number(req.body?.maxUses || 1)));
+  const expiresAt = String(req.body?.expiresAt || '').trim();
+  if (!code || !Number.isFinite(gb) || gb <= 0) {
+    return res.status(400).json({ ok: false, error: 'A code and a valid GB amount are required.' });
+  }
+  if (expiresAt && !Number.isFinite(new Date(expiresAt).getTime())) {
+    return res.status(400).json({ ok: false, error: 'The expiry date is invalid.' });
+  }
+  const existing = await db.collection('giveaway_codes').findOne({ code });
+  if (existing) return res.status(409).json({ ok: false, error: 'That giveaway code already exists.' });
+  const now = new Date().toISOString();
+  const giveawayCode = {
+    id: makeId('gvc'),
+    code,
+    gb,
+    enabled: req.body?.enabled !== false,
+    maxUses,
+    uses: 0,
+    expiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
+    createdBy: req.user.id,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await db.collection('giveaway_codes').insertOne(giveawayCode);
+  return res.status(201).json({ ok: true, code: giveawayCode });
+});
+
+app.put('/api/admin/giveaway-codes/:id/enabled', requireAdmin, async (req, res) => {
+  const enabled = req.body?.enabled === true;
+  const result = await db.collection('giveaway_codes').findOneAndUpdate(
+    { id: req.params.id },
+    { $set: { enabled, updatedAt: new Date().toISOString() } },
+    { returnDocument: 'after' },
+  );
+  if (!result) return res.status(404).json({ ok: false, error: 'Giveaway code not found.' });
+  return res.json({ ok: true, code: result });
+});
+
 app.post('/api/cart/checkout', requireUser, async (req, res) => {
   const items = Array.isArray(req.body?.items) ? req.body.items : [];
   if (items.length === 0) {
@@ -2755,10 +2852,33 @@ app.post('/api/cart/checkout', requireUser, async (req, res) => {
     return res.status(403).json({ ok: false, error: 'Hubnet orders are disabled for this account.' });
   }
 
-  const total = items.reduce((sum, item) => sum + Number(item.price || 0), 0);
+  const submittedCode = normalizeGiveawayCode(req.body?.giveawayCode);
+  let giveawayCode = null;
+  let giveawayItem = null;
+  if (submittedCode) {
+    giveawayCode = await db.collection('giveaway_codes').findOne({ code: submittedCode });
+    if (!giveawayCode || giveawayCode.enabled !== true) {
+      return res.status(400).json({ ok: false, error: 'This giveaway code is disabled or does not exist.' });
+    }
+    if (giveawayCode.expiresAt && new Date(giveawayCode.expiresAt).getTime() <= Date.now()) {
+      return res.status(400).json({ ok: false, error: 'This giveaway code has expired.' });
+    }
+    if (Number(giveawayCode.uses || 0) >= Number(giveawayCode.maxUses || 1)) {
+      return res.status(400).json({ ok: false, error: 'This giveaway code has no remaining uses.' });
+    }
+    giveawayItem = findExactGbCartItem(items, Number(giveawayCode.gb));
+    if (!giveawayItem) {
+      return res.status(400).json({ ok: false, error: `Add an exact ${Number(giveawayCode.gb)}GB cart item to use this code.` });
+    }
+  }
+
+  const total = items.reduce((sum, item) => {
+    const itemPrice = Number(item.price || 0);
+    return sum + (giveawayItem?.id === item.id ? 0 : itemPrice);
+  }, 0);
   const balBefore = Number(user.walletBalance || 0);
 
-  if (balBefore < total) {
+  if (total > 0 && balBefore < total) {
     return res.status(400).json({ ok: false, error: 'Insufficient wallet balance.' });
   }
 
@@ -2772,7 +2892,7 @@ app.post('/api/cart/checkout', requireUser, async (req, res) => {
   const orders = [];
 
   for (const item of items) {
-    const orderAmount = Number(item.price || 0);
+    const orderAmount = giveawayItem?.id === item.id ? 0 : Number(item.price || 0);
     const balAfter = Number((runningBalance - orderAmount).toFixed(2));
     const order = {
       id: makeId('ord'),
@@ -2788,6 +2908,7 @@ app.post('/api/cart/checkout', requireUser, async (req, res) => {
       date: new Date().toISOString(),
       userId: user.id,
       packageName: item.packageName || '',
+      cartItemId: item.id || '',
       reference: makeHubnetReference(),
       createdAt: new Date().toISOString(),
     };
@@ -2795,25 +2916,79 @@ app.post('/api/cart/checkout', requireUser, async (req, res) => {
     runningBalance = balAfter;
   }
 
+  const now = new Date().toISOString();
+  let codeUseResult = null;
+  if (giveawayCode && total === 0) {
+    codeUseResult = await db.collection('giveaway_codes').findOneAndUpdate(
+      {
+        id: giveawayCode.id,
+        enabled: true,
+        uses: { $lt: Number(giveawayCode.maxUses || 1) },
+        $or: [{ expiresAt: { $exists: false } }, { expiresAt: null }, { expiresAt: { $gt: now } }],
+      },
+      { $inc: { uses: 1 }, $set: { updatedAt: now } },
+      { returnDocument: 'after' },
+    );
+    if (!codeUseResult) {
+      return res.status(409).json({ ok: false, error: 'This giveaway code is no longer available.' });
+    }
+  }
+
   await db.collection('orders').insertMany(orders);
 
-  let debitResult;
-  try {
-    debitResult = await debitWalletBalance(user.id, total);
-  } catch (error) {
-    await db.collection('orders').updateMany(
-      { id: { $in: orders.map((order) => order.id) } },
-      { $set: { status: 'Failed', paymentError: 'Wallet debit could not be completed.', updatedAt: new Date().toISOString() } },
-    );
-    console.error('Cart wallet debit transaction failed:', error);
-    return res.status(503).json({ ok: false, error: 'Wallet payment could not be completed. Please try again.' });
+  let debitResult = { ok: true, walletBalance: balBefore, commissionDebited: 0 };
+  if (total > 0) {
+    try {
+      debitResult = await debitWalletBalance(user.id, total);
+    } catch (error) {
+      await db.collection('orders').updateMany(
+        { id: { $in: orders.map((order) => order.id) } },
+        { $set: { status: 'Failed', paymentError: 'Wallet debit could not be completed.', updatedAt: new Date().toISOString() } },
+      );
+      console.error('Cart wallet debit transaction failed:', error);
+      return res.status(503).json({ ok: false, error: 'Wallet payment could not be completed. Please try again.' });
+    }
+    if (!debitResult.ok) {
+      await db.collection('orders').updateMany(
+        { id: { $in: orders.map((order) => order.id) } },
+        { $set: { status: 'Failed', paymentError: 'Wallet balance changed before payment was completed.', updatedAt: new Date().toISOString() } },
+      );
+      return res.status(409).json({ ok: false, error: 'Wallet balance changed. Please try again.' });
+    }
   }
-  if (!debitResult.ok) {
-    await db.collection('orders').updateMany(
-      { id: { $in: orders.map((order) => order.id) } },
-      { $set: { status: 'Failed', paymentError: 'Wallet balance changed before payment was completed.', updatedAt: new Date().toISOString() } },
+
+  if (giveawayCode && !codeUseResult) {
+    codeUseResult = await db.collection('giveaway_codes').findOneAndUpdate(
+      {
+        id: giveawayCode.id,
+        enabled: true,
+        uses: { $lt: Number(giveawayCode.maxUses || 1) },
+        $or: [{ expiresAt: { $exists: false } }, { expiresAt: null }, { expiresAt: { $gt: now } }],
+      },
+      { $inc: { uses: 1 }, $set: { updatedAt: now } },
+      { returnDocument: 'after' },
     );
-    return res.status(409).json({ ok: false, error: 'Wallet balance changed. Please try again.' });
+    if (!codeUseResult) {
+      await db.collection('users').updateOne({ id: user.id }, { $inc: { walletBalance: total } });
+      await db.collection('orders').updateMany(
+        { id: { $in: orders.map((order) => order.id) } },
+        { $set: { status: 'Failed', paymentError: 'Giveaway code is no longer available.', updatedAt: new Date().toISOString() } },
+      );
+      return res.status(409).json({ ok: false, error: 'This giveaway code is no longer available.' });
+    }
+  }
+
+  if (giveawayCode) {
+    await db.collection('giveaway_redemptions').insertOne({
+      id: makeId('gwr'),
+      codeId: giveawayCode.id,
+      code: giveawayCode.code,
+      gb: Number(giveawayCode.gb),
+      userId: user.id,
+      orderId: orders.find((order) => order.cartItemId === giveawayItem.id)?.id || '',
+      usedAt: now,
+      createdAt: now,
+    });
   }
 
   const actualRunningBalance = debitResult.walletBalance;
@@ -2862,11 +3037,11 @@ app.post('/api/cart/checkout', requireUser, async (req, res) => {
 
   await createNotification(user.id, 'Cart checkout', `${orders.length} order(s) placed from cart.`, 'order');
 
-  if (user.referredBy) {
+  if (user.referredBy && total > 0) {
     await applyReferralCommission(user.referredBy, total);
   }
 
-  res.status(201).json({ ok: true, orders, walletBalance: actualRunningBalance });
+  res.status(201).json({ ok: true, orders, walletBalance: actualRunningBalance, giveawayApplied: !!giveawayCode, giveawayGb: giveawayCode ? Number(giveawayCode.gb) : 0 });
 });
 
 app.post('/api/orders/:id/cancel', requireUser, async (req, res) => {

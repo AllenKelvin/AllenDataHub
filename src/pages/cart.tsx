@@ -1,18 +1,60 @@
 import { Link } from "wouter";
-import { ShoppingCart, Trash2 } from "lucide-react";
+import { Gift, ShoppingCart, Trash2 } from "lucide-react";
 import { EmptyState, PageHeader, WalletPill } from "@/components/ui-helpers";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
 import { useCart } from "@/lib/cart";
 import { formatGHS } from "@/lib/formatters";
 import { useToast } from "@/hooks/use-toast";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { useEffect, useState } from "react";
 
 export default function CartPage() {
   const { user, updateUser } = useAuth();
   const { items, removeItem, clear } = useCart();
   const { toast } = useToast();
+  const [giveawayCode, setGiveawayCode] = useState("");
+  const [giveawayApplied, setGiveawayApplied] = useState<{ code: string; gb: number; matchingItemId: string; matchingPackageName: string } | null>(null);
+  const [applyingCode, setApplyingCode] = useState(false);
 
   const total = items.reduce((sum, item) => sum + item.price, 0);
+  const checkoutTotal = giveawayApplied
+    ? items.reduce((sum, item) => sum + (item.id === giveawayApplied.matchingItemId ? 0 : item.price), 0)
+    : total;
+
+  useEffect(() => {
+    if (giveawayApplied && !items.some((item) => item.id === giveawayApplied.matchingItemId)) {
+      setGiveawayApplied(null);
+    }
+  }, [items, giveawayApplied]);
+
+  const applyGiveawayCode = async () => {
+    if (!user || !giveawayCode.trim()) return;
+    setApplyingCode(true);
+    try {
+      const apiBase = (import.meta.env.VITE_API_URL as string | undefined) || "http://127.0.0.1:4000";
+      const response = await fetch(`${apiBase}/api/giveaway-codes/validate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-user-id": user.id },
+        body: JSON.stringify({ code: giveawayCode, items }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload?.error || "Unable to apply giveaway code.");
+      setGiveawayApplied({
+        code: payload.code,
+        gb: Number(payload.gb),
+        matchingItemId: payload.matchingItemId,
+        matchingPackageName: payload.matchingPackageName,
+      });
+      toast({ title: "Giveaway code applied", description: `${payload.gb}GB will be free for ${payload.matchingPackageName}.` });
+    } catch (error) {
+      setGiveawayApplied(null);
+      toast({ title: "Code not applied", description: error instanceof Error ? error.message : "Unable to apply giveaway code.", variant: "destructive" });
+    } finally {
+      setApplyingCode(false);
+    }
+  };
 
   const handleCheckout = async () => {
     if (!user) {
@@ -25,7 +67,7 @@ export default function CartPage() {
       const response = await fetch(`${apiBase}/api/cart/checkout`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-user-id": user.id },
-        body: JSON.stringify({ items }),
+        body: JSON.stringify({ items, giveawayCode: giveawayApplied?.code || "" }),
       });
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -33,6 +75,7 @@ export default function CartPage() {
       }
 
       clear();
+      setGiveawayApplied(null);
       if (typeof payload.walletBalance === "number") {
         updateUser({ walletBalance: payload.walletBalance });
       }
@@ -110,9 +153,33 @@ export default function CartPage() {
               <span>Items</span>
               <span className="font-semibold text-slate-800">{items.length}</span>
             </div>
+            <div className="mt-4 border-t border-slate-100 pt-4">
+              <Label htmlFor="giveaway-code" className="text-sm font-semibold text-slate-700">Giveaway code</Label>
+              <div className="mt-2 flex gap-2">
+                <Input
+                  id="giveaway-code"
+                  value={giveawayCode}
+                  onChange={(event) => {
+                    setGiveawayCode(event.target.value.toUpperCase());
+                    setGiveawayApplied(null);
+                  }}
+                  placeholder="GIVE-..."
+                  className="rounded-xl"
+                />
+                <Button type="button" variant="outline" disabled={applyingCode || !giveawayCode.trim()} onClick={() => void applyGiveawayCode()}>
+                  {applyingCode ? "Checking..." : "Apply"}
+                </Button>
+              </div>
+              {giveawayApplied && (
+                <div className="mt-3 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">
+                  <Gift className="mr-2 inline h-4 w-4" />
+                  {giveawayApplied.code} gives one free {giveawayApplied.gb}GB item: {giveawayApplied.matchingPackageName}.
+                </div>
+              )}
+            </div>
             <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3">
               <span className="font-semibold text-slate-800">Total</span>
-              <span className="text-2xl font-bold text-emerald-600">{formatGHS(total)}</span>
+              <span className="text-2xl font-bold text-emerald-600">{formatGHS(checkoutTotal)}</span>
             </div>
             <Button
               type="button"

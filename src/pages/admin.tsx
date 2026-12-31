@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, DollarSign, KeyRound, Loader2, MessageSquare, Shield, Users, Wallet } from "lucide-react";
+import { AlertTriangle, DollarSign, Gift, KeyRound, Loader2, MessageSquare, Shield, Users, Wallet } from "lucide-react";
 import { apiFetch, getApiBase } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { formatGHS, shortenId } from "@/lib/formatters";
@@ -98,12 +98,16 @@ export default function AdminPage() {
   const [smsConfigured, setSmsConfigured] = useState(false);
   const [sendingSms, setSendingSms] = useState(false);
   const [smsResult, setSmsResult] = useState<{ sent: number; failed: number; recipientCount: number } | null>(null);
+  const [giveawayCodes, setGiveawayCodes] = useState<Array<{ id: string; code: string; gb: number; enabled: boolean; maxUses: number; uses: number; expiresAt?: string | null; createdAt?: string }>>([]);
+  const [giveawayForm, setGiveawayForm] = useState({ code: "", gb: "5", maxUses: "1", expiresAt: "", enabled: true });
+  const [creatingGiveaway, setCreatingGiveaway] = useState(false);
+  const [togglingGiveaway, setTogglingGiveaway] = useState<string | null>(null);
 
   useEffect(() => {
     const loadAdminData = async () => {
       if (!user?.id) return;
       try {
-        const [overviewData, requestsData, networkData, configData, ordersData, accountsData, productsData, withdrawalsData, commissionsData, payoutsData] = await Promise.all([
+        const [overviewData, requestsData, networkData, configData, ordersData, accountsData, productsData, withdrawalsData, commissionsData, payoutsData, giveawayData] = await Promise.all([
           apiFetch<{ summary?: typeof summary }>('/api/admin/overview', { userId: user.id }),
           apiFetch<{ requests?: Array<{ id: string; email?: string; requestType?: string; createdAt?: string; status?: string }> }>('/api/admin/requests', { userId: user.id }),
           apiFetch<{ settings?: Array<{ network: string; enabled?: boolean }> }>('/api/network-settings', { userId: user.id }),
@@ -114,6 +118,7 @@ export default function AdminPage() {
           apiFetch<{ withdrawals?: typeof storeWithdrawals }>('/api/admin/store-withdrawals', { userId: user.id }),
           apiFetch<{ commissions?: typeof storeCommissions }>('/api/admin/store-commissions', { userId: user.id }),
           apiFetch<{ payouts?: typeof payouts; agents?: typeof payoutAgents }>('/api/admin/payouts', { userId: user.id }),
+          apiFetch<{ codes?: typeof giveawayCodes }>('/api/admin/giveaway-codes', { userId: user.id }),
         ]);
 
         setSummary(overviewData.summary || { users: 0, orders: 0, refunds: 0, notifications: 0, apiKeys: 0, products: 0, networkSettings: 0, disabledNetworks: [] });
@@ -132,6 +137,7 @@ export default function AdminPage() {
         setStoreWithdrawals(Array.isArray(withdrawalsData?.withdrawals) ? withdrawalsData.withdrawals : []);
         setStoreCommissions(Array.isArray(commissionsData?.commissions) ? commissionsData.commissions : []);
         setPayouts(Array.isArray(payoutsData?.payouts) ? payoutsData.payouts : []);
+        setGiveawayCodes(Array.isArray(giveawayData?.codes) ? giveawayData.codes : []);
         const serverPayoutAgents = Array.isArray(payoutsData?.agents) ? payoutsData.agents : [];
         setPayoutAgents(serverPayoutAgents.length
           ? serverPayoutAgents
@@ -212,6 +218,52 @@ export default function AdminPage() {
       window.alert(error instanceof Error ? error.message : "Unable to update network lock.");
     } finally {
       setSavingNetwork(null);
+    }
+  };
+
+  const createGiveawayCode = async () => {
+    if (!user?.id || creatingGiveaway) return;
+    setCreatingGiveaway(true);
+    try {
+      const response = await fetch(`${getApiBase()}/api/admin/giveaway-codes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-user-id": user.id },
+        body: JSON.stringify({
+          code: giveawayForm.code,
+          gb: Number(giveawayForm.gb),
+          maxUses: Number(giveawayForm.maxUses),
+          expiresAt: giveawayForm.expiresAt,
+          enabled: giveawayForm.enabled,
+        }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload?.error || "Unable to create giveaway code.");
+      setGiveawayCodes((current) => [payload.code, ...current]);
+      setGiveawayForm({ code: "", gb: "5", maxUses: "1", expiresAt: "", enabled: true });
+      window.alert(`Giveaway code created: ${payload.code.code}`);
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Unable to create giveaway code.");
+    } finally {
+      setCreatingGiveaway(false);
+    }
+  };
+
+  const toggleGiveawayCode = async (codeId: string, enabled: boolean) => {
+    if (!user?.id || togglingGiveaway) return;
+    setTogglingGiveaway(codeId);
+    try {
+      const response = await fetch(`${getApiBase()}/api/admin/giveaway-codes/${encodeURIComponent(codeId)}/enabled`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", "x-user-id": user.id },
+        body: JSON.stringify({ enabled }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload?.error || "Unable to update giveaway code.");
+      setGiveawayCodes((current) => current.map((entry) => entry.id === codeId ? payload.code : entry));
+    } catch (error) {
+      window.alert(error instanceof Error ? error.message : "Unable to update giveaway code.");
+    } finally {
+      setTogglingGiveaway(null);
     }
   };
 
@@ -551,13 +603,14 @@ export default function AdminPage() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-xl p-1 sm:grid-cols-4 lg:grid-cols-8">
+        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-xl p-1 sm:grid-cols-4 lg:grid-cols-9">
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="overview">Overview</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="users">Users</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="orders">Orders</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="commissions">Commissions</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="withdrawals">Payouts</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="controls">Controls</TabsTrigger>
+          <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="giveaways">Giveaways</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="sms">SMS</TabsTrigger>
           <TabsTrigger className="w-full min-w-0 px-2 py-2 text-xs sm:text-sm" value="api">API</TabsTrigger>
         </TabsList>
@@ -941,6 +994,63 @@ export default function AdminPage() {
                   </Button>
                 </div>
               ))}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="giveaways" className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2"><Gift className="h-5 w-5" /> Create giveaway code</CardTitle>
+            </CardHeader>
+            <CardContent className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
+              <div className="space-y-2">
+                <Label>Code (optional)</Label>
+                <Input value={giveawayForm.code} onChange={(event) => setGiveawayForm((current) => ({ ...current, code: event.target.value.toUpperCase() }))} placeholder="Leave blank to generate" />
+              </div>
+              <div className="space-y-2">
+                <Label>GB amount</Label>
+                <Input type="number" min="0.1" step="0.1" value={giveawayForm.gb} onChange={(event) => setGiveawayForm((current) => ({ ...current, gb: event.target.value }))} />
+              </div>
+              <div className="space-y-2">
+                <Label>Maximum uses</Label>
+                <Input type="number" min="1" step="1" value={giveawayForm.maxUses} onChange={(event) => setGiveawayForm((current) => ({ ...current, maxUses: event.target.value }))} />
+              </div>
+              <div className="space-y-2">
+                <Label>Expiry (optional)</Label>
+                <Input type="datetime-local" value={giveawayForm.expiresAt} onChange={(event) => setGiveawayForm((current) => ({ ...current, expiresAt: event.target.value }))} />
+              </div>
+              <Button className="self-end" disabled={creatingGiveaway} onClick={() => void createGiveawayCode()}>
+                {creatingGiveaway ? "Creating..." : "Create code"}
+              </Button>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>Giveaway codes</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {giveawayCodes.length === 0 ? (
+                <p className="text-sm text-slate-500">No giveaway codes created yet.</p>
+              ) : (
+                <div className="space-y-3">
+                  {giveawayCodes.map((entry) => (
+                    <div key={entry.id} className="flex flex-col gap-3 rounded-xl border p-4 md:flex-row md:items-center md:justify-between">
+                      <div>
+                        <p className="font-mono font-semibold text-violet-700">{entry.code}</p>
+                        <p className="mt-1 text-sm text-slate-500">{entry.gb}GB · {entry.uses}/{entry.maxUses} uses · {entry.expiresAt ? `Expires ${new Date(entry.expiresAt).toLocaleString()}` : "No expiry"}</p>
+                      </div>
+                      <Button
+                        variant={entry.enabled ? "outline" : "destructive"}
+                        disabled={togglingGiveaway !== null}
+                        onClick={() => void toggleGiveawayCode(entry.id, !entry.enabled)}
+                      >
+                        {togglingGiveaway === entry.id ? "Saving..." : entry.enabled ? "Enabled · Disable" : "Disabled · Enable"}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
